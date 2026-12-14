@@ -707,7 +707,7 @@ def _scalar_replacements(data: dict, firm: dict = None) -> dict:
         "title_of_invention": data.get("title_of_invention", ""),
         "applicant_name": data.get("applicant_name")
         or ", ".join(a.get("name", "") for a in applicants if a.get("name")),
-        # Address as extracted (Gemini already formats comma-before-country);
+        # Address as extracted (the model already formats comma-before-country);
         # collapse whitespace only. Appending best_country() duplicated the
         # country when the residence code (e.g. "US") differed from the full
         # country name already in the address.
@@ -812,7 +812,7 @@ def _fill_form3_xml(document, data: dict, firm: dict):
     mapping = {
         "applicant_name": data.get("applicant_name")
         or ", ".join(a.get("name", "") for a in applicants if a.get("name")),
-        # Address is used as extracted (Gemini already formats it comma-before-
+        # Address is used as extracted (the model already formats it comma-before-
         # country); only collapse whitespace — do NOT append the residence code,
         # which would duplicate the country already present in the address.
         "applicant_address": normalize_address(first.get("address", ""), ""),

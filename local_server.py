@@ -1,7 +1,7 @@
 """
 Local development server (no Vercel needed).
 
-    set GEMINI_API_KEY=...        (Windows)   /   export GEMINI_API_KEY=...
+    set OLLAMA_API_KEY=...        (Windows)   /   export OLLAMA_API_KEY=...
     python local_server.py
     -> open http://localhost:8000
 

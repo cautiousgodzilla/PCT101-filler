@@ -23,7 +23,7 @@ browser is required.
 1. **Source data** — enter the international / publication number and/or attach
    PDFs (RO/101, IB-306, ISR, priority document). The app first **scrapes** as
    much bibliographic data as it can with **no API key** (see *How extraction
-   works* below), then — if a `GEMINI_API_KEY` is configured — asks Google Gemini
+   works* below), then — if an `OLLAMA_API_KEY` is configured — asks Ollama Cloud
    to **fill the remaining gaps** (addresses, nationality, priority country /
    number, page counts) from the PatentScope page and/or the attached PDFs.
 2. **Review & edit** — every field (title, applicants, inventors, priority, PCT
@@ -53,9 +53,9 @@ filler/
 ├─ index.html            # front-end (extract → review → generate)
 ├─ app.js
 ├─ api/
-│  ├─ extract.py         # POST /api/extract  (Gemini extraction)
+│  ├─ extract.py         # POST /api/extract  (Ollama Cloud extraction)
 │  ├─ generate.py        # POST /api/generate (returns the .docx)
-│  ├─ _extract.py        # Gemini logic + prompt
+│  ├─ _extract.py        # Ollama Cloud logic + prompt
 │  └─ _forms.py          # python-docx form-filling logic (Forms 1/2/3/5)
 ├─ templates/
 │  ├─ form_1_template.docx   # FORM templates with {placeholders}
@@ -71,24 +71,23 @@ filler/
 
 1. Push this `filler/` folder to a Git repo (or run `vercel` from inside it).
 2. In **Project → Settings → Environment Variables**, add:
-   - `GEMINI_API_KEY` = your Google Gemini API key.
+   - `OLLAMA_API_KEY` = your Ollama Cloud API key.
 3. Deploy. Vercel auto-detects the static front-end and the Python functions in
    `/api`. `vercel.json` bundles the `templates/` folder with the functions.
 
-> The hard-coded Gemini keys in the original notebook were removed — never
-> commit API keys. Set `GEMINI_API_KEY` as an environment variable instead.
+> Never commit API keys. Set `OLLAMA_API_KEY` as an environment variable.
 
 ## Run locally
 
 ```bash
 cd filler
 python -m pip install -r requirements.txt
-set GEMINI_API_KEY=your_key        # Windows  (export GEMINI_API_KEY=... on macOS/Linux)
+set OLLAMA_API_KEY=your_key        # Windows  (export OLLAMA_API_KEY=... on macOS/Linux)
 python local_server.py
 # open http://localhost:8000
 ```
 
-The server reads `GEMINI_API_KEY` from the shell **or** from a local `filler/.env`
+The server reads `OLLAMA_API_KEY` from the shell **or** from a local `filler/.env`
 file automatically (existing env vars win). `/api/generate` works without any key
 (it only needs the reviewed data), so you can fill the form manually and download
 a FORM 1 even offline.
@@ -104,14 +103,15 @@ a FORM 1 even offline.
    abstract, inventors, applicant/assignee, international application number
    (e.g. `PCT/IB2023/062067`), publication number, international filing date,
    publication date and priority date — **with no API key**.
-2. **Gemini fills the gaps (`api/_extract.py`).** If `GEMINI_API_KEY` is set,
-   Gemini reads the PatentScope page and any attached PDFs and supplies what the
+2. **Ollama Cloud fills the gaps (`api/_extract.py`).** If `OLLAMA_API_KEY` is set,
+   Ollama reads the browser-supplied PatentScope text and text extracted from PDFs,
+   then supplies what the
    scrape can't: addresses, nationality / residence, priority country & number,
    priority title and page/sheet counts. The two are merged with **scraped data
-   as the base — Gemini only fills empty fields** (and enriches each
+   as the base — the model only fills empty fields** (and enriches each
    inventor/applicant by name).
 
-If no key is set (or Gemini errors), the form is still pre-filled from the scrape
+If no key is set (or Ollama errors), the form is still pre-filled from the scrape
 and a note explains what was skipped; the reviewer completes the rest manually.
 
 ### Why not scrape PatentScope directly?
@@ -127,7 +127,7 @@ server-rendered, which is why it's used as the key-free source.
 ## Notes & limitations
 
 - The scrape covers the **core biblio**; addresses, nationality, priority
-  country/number and page counts generally still need the Gemini step or manual
+  country/number and page counts generally still need the Ollama step or manual
   entry. The review step exists precisely so a human verifies/corrects the data —
   and attaching the RO/101 / IB-306 / ISR PDFs gives the most reliable result.
 - Google Patents may briefly rate-limit (HTTP 503) bursts of automated requests;

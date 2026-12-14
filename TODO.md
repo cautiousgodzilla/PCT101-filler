@@ -102,7 +102,7 @@ client, service-role JWT verification on the Python server. Follow-ups:
 ---
 
 ## Other / smaller
-- [ ] Rotate the Gemini API key before the repo goes public (it was in `.env`).
+- [ ] Revoke the retired Gemini API key before the repo goes public (it was in `.env`).
 - [ ] Consider deleting the now-unused Vercel files (`vercel.json`,
       `package.json`, `api/scrape.js`, `.vercelignore`) once Render is the
       committed target — or keep them as a documented fallback.

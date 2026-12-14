@@ -198,7 +198,7 @@
         }
       }
 
-      // 2) Extract structured fields (Gemini reads the PatentScope text + PDFs).
+      // 2) Extract structured fields from PatentScope and PDF text via Ollama Cloud.
       setStatus(status, '<span class="spin"></span> Extracting fields…', "status-busy");
       const res = await fetch("/api/extract", {
         method: "POST",

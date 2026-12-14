@@ -15,7 +15,7 @@ A single Docker web service started by `local_server.py`:
 | `GET /` + static (`public/`) | Front-end (login, filler, profile) | — |
 | `GET /api/config` | Public Supabase config for the browser | — |
 | `GET /api/scrape` | PatentScope render + RO/101 PDF (Chromium) | auth |
-| `POST /api/extract` | Gemini extraction (+ Google Patents fallback) | auth, `GEMINI_API_KEY` |
+| `POST /api/extract` | Ollama Cloud extraction (+ Google Patents fallback) | auth, `OLLAMA_API_KEY` |
 | `POST /api/generate` | python-docx fills Forms 1/2/3/5 | auth |
 | `GET/POST /api/firm` | Per-firm profile (firm details + agent roster) | auth, Supabase DB |
 
@@ -74,7 +74,7 @@ git push
 
 | Key | Value |
 |---|---|
-| `GEMINI_API_KEY` | your Google Gemini key |
+| `OLLAMA_API_KEY` | your Ollama Cloud API key |
 | `SUPABASE_URL` | from step 2 |
 | `SUPABASE_ANON_KEY` | from step 2 |
 | `SUPABASE_SECRET_KEY` | from step 2 (server-only) |
@@ -112,5 +112,5 @@ Then in the browser:
 | Changed `firm_config.json` not reflected | Re-run `python seed_firm.py` (DB) — env/file fallback updates automatically. |
 
 **Costs:** Render Free = $0 (spins down); Starter ≈ $7/mo; Standard ≈ $25/mo.
-Supabase + Gemini have free tiers. **Rotate the Gemini key** before going public
+Supabase and Ollama Cloud have separate account plans. **Rotate the Ollama key** before going public
 (it has been in plaintext locally).

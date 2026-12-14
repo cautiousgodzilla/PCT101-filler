@@ -15,7 +15,7 @@ filler/
 │  ├─ index.html
 │  └─ app.js
 ├─ api/
-│  ├─ extract.py   (Python)     # Gemini extraction + Google Patents fallback
+│  ├─ extract.py   (Python)     # Ollama Cloud extraction + Google Patents fallback
 │  ├─ generate.py  (Python)     # python-docx → fills Forms 1/2/3/5
 │  ├─ _extract.py / _forms.py / _scrape.py   (Python helpers)
 │  └─ scrape.js    (NODE)       # @sparticuz/chromium → renders PatentScope,
@@ -30,7 +30,7 @@ filler/
 | Endpoint | Runtime | Purpose | Needs |
 |---|---|---|---|
 | `GET /api/scrape` | Node | Render PatentScope, scrape biblio, fetch RO/101 PDF | (browser only) |
-| `POST /api/extract` | Python | Gemini extraction (+ Google Patents fallback) | `GEMINI_API_KEY` |
+| `POST /api/extract` | Python | Ollama Cloud extraction (+ Google Patents fallback) | `OLLAMA_API_KEY` |
 | `POST /api/generate` | Python | Build the `.docx` / `.zip` | (none) |
 
 > **Why a Node function?** A browser engine can't run in Vercel's *Python* runtime.
@@ -43,7 +43,7 @@ filler/
 
 - A **Vercel account** (free Hobby plan is fine to start).
 - **Node.js ≥ 18** and **npm** locally (`node -v`).
-- Your **Google Gemini API key**.
+- Your **Ollama Cloud API key**.
 - Run everything from inside the `filler/` directory:
   ```powershell
   cd path\to\filler
@@ -87,14 +87,14 @@ local `.vercel/` folder (already safe to keep out of git).
 
 ---
 
-## 6. Set the Gemini API key as an environment variable
+## 6. Set the Ollama Cloud API key as an environment variable
 
 Do **not** commit the key. Add it to Vercel for all environments:
 
 ```powershell
-vercel env add GEMINI_API_KEY production
-vercel env add GEMINI_API_KEY preview
-vercel env add GEMINI_API_KEY development
+vercel env add OLLAMA_API_KEY production
+vercel env add OLLAMA_API_KEY preview
+vercel env add OLLAMA_API_KEY development
 ```
 
 Each command prompts for the value — paste your key. (Or set it in the Vercel
@@ -173,7 +173,7 @@ Already configured, but adjust if needed:
 ## 11. (Optional, Phase 2) Wire PatentScope scraping into the UI
 
 The deploy above ships `/api/scrape` as a standalone endpoint; the existing UI
-still uses the Google Patents + Gemini path. To make the **Extract** button use
+still uses the Google Patents + Ollama Cloud path. To make the **Extract** button use
 PatentScope first, add this to `app.js` and call it before `/api/extract`:
 
 ```js
@@ -193,8 +193,8 @@ async function scrapePatentScope(docId) {
 
 Then in the `btnExtract` handler, try `scrapePatentScope(pct)` first and merge
 its `pdfs` into the body you POST to `/api/extract`. To also feed the rendered
-page text to Gemini, add an optional `biblio_text` field to the `/api/extract`
-request and append it to the prompt in `api/_extract.py` (`_gemini_extract`).
+page text to Ollama Cloud, add an optional `biblio_text` field to the `/api/extract`
+request and append it to the prompt in `api/_extract.py` (`_ollama_extract`).
 
 > Keep this behind a try/catch so a scrape failure falls back to the existing
 > Google Patents + manual path — that way a bad PatentScope day never blocks a
@@ -212,7 +212,7 @@ request and append it to the prompt in `api/_extract.py` (`_gemini_extract`).
 | `FUNCTION_INVOCATION_FAILED`, ~150 ms duration, `-1MB` memory | The function crashed at **module load**, not at runtime. `@sparticuz/chromium` v149+ and `puppeteer-core` v25+ are **ESM-only** — loading them with CommonJS `require()` crashes on Node 24. Fix: `"type": "module"` in `package.json` and write `api/scrape.js` as ESM (`import …`, `export default async function handler`). |
 | Function exceeds size limit | Use `@sparticuz/chromium-min` + host the brotli pack, or keep deps minimal. |
 | Timeouts (`status:0`) | Raise `maxDuration` (Pro), keep `memory:1024`, expect a 1–3 s cold-start decompress. |
-| `/api/extract` 500: key not set | Add `GEMINI_API_KEY` (§6) and redeploy. |
+| `/api/extract` 500: key not set | Add `OLLAMA_API_KEY` (§6) and redeploy. |
 | `/` or `/app.js` returns 404 while `/api/*` works | The front-end must live in **`public/`** (Vercel serves that dir at root). Adding `package.json` makes Vercel stop serving loose root files; `public/` fixes it unconditionally. Redeploy after moving. |
 | `/api/generate` works but forms look wrong | That's the Python/docx path — unrelated to scraping; check the review data. |
 
@@ -225,7 +225,7 @@ request and append it to the prompt in `api/_extract.py` (`_gemini_extract`).
   call but you only pay while it runs.
 - `maxDuration > 60 s` requires **Pro** (~$20/mo) — only needed if PatentScope
   renders slowly.
-- **Gemini API** is billed separately (fractions of a cent per extraction).
+- **Ollama Cloud** usage is billed according to your selected plan.
 
 ---
 

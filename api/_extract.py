@@ -3,11 +3,10 @@ Data extraction for the PCT Form 1 filler.
 
 Two complementary sources are supported (you can combine them):
 
-  * A PCT / WO number  -> Gemini is asked to read the PatentScope bibliographic
-    HTML page (and, for the priority title, the WIPO priority document) using
-    the url_context + google_search tools.
+  * A PCT / WO number  -> Ollama Cloud reads the PatentScope bibliographic
+    HTML text supplied by the browser.
   * One or more uploaded PDFs (RO/101, IB-306, ISR, priority document) which are
-    passed to Gemini inline.
+    converted to text before being sent to Ollama Cloud.
 
 The result is the structured JSON the front-end review form edits before it is
 sent to /api/generate.
@@ -29,7 +28,8 @@ try:
 except ImportError:  # when imported as a package
     from ._scrape import scrape_patent
 
-MODEL = "gemini-2.5-flash"
+MODEL = "deepseek-v4.1-flash:cloud"
+DEFAULT_OLLAMA_API_URL = "https://ollama.com/api/chat"
 
 
 def _load_dotenv():
@@ -117,18 +117,17 @@ Rules — follow precisely:
 
 
 def _api_key():
-    return os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    return os.environ.get("OLLAMA_API_KEY")
 
 
-def _client():
+def _request_headers():
     api_key = _api_key()
     if not api_key:
         raise RuntimeError(
-            "GEMINI_API_KEY environment variable is not set. "
+            "OLLAMA_API_KEY environment variable is not set. "
             "Add it in your Vercel project settings (or a local .env)."
         )
-    from google import genai
-    return genai.Client(api_key=api_key)
+    return {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 
 
 def _strip_json(text: str) -> dict:
@@ -149,11 +148,11 @@ def extract_patent_data(pct_number: str = "", pdfs: list = None, biblio_text: st
 
     Sources, in order of preference:
       1. PatentScope rendered text (`biblio_text`, scraped by the browser) — the
-         authoritative "latest data". When present it is the Gemini source and
+         authoritative "latest data". When present it is the Ollama source and
          the Google Patents fallback is skipped.
       2. Google Patents structured scrape — only as a key-free fallback when no
          PatentScope text was supplied (it resolves WO/publication numbers).
-      3. Gemini fills the gaps (addresses, nationality, priority, page counts)
+      3. Ollama fills the gaps (addresses, nationality, priority, page counts)
          from the PatentScope text and/or any attached PDFs.
 
     Never fatal on a missing key. Returns the structured dict (always) with a
@@ -170,27 +169,27 @@ def extract_patent_data(pct_number: str = "", pdfs: list = None, biblio_text: st
         scraped, snote = scrape_patent(pct_number)
         notes.append("PatentScope text unavailable; " + snote)
 
-    gemini = {}
+    model_data = {}
     if _api_key():
         if pct_number or pdfs or biblio_text:
             try:
-                gemini = _gemini_extract(pct_number, pdfs, biblio_text)
-                notes.append("Gemini extraction succeeded.")
+                model_data = _ollama_extract(pct_number, pdfs, biblio_text)
+                notes.append("Ollama Cloud extraction succeeded.")
             except Exception as e:  # noqa: BLE001
-                notes.append(f"Gemini extraction failed ({e.__class__.__name__}: {e}).")
+                notes.append(f"Ollama Cloud extraction failed ({e.__class__.__name__}: {e}).")
     else:
         notes.append(
-            "GEMINI_API_KEY not set - used scraping only. "
+            "OLLAMA_API_KEY not set - used scraping only. "
             "Add it (Vercel env var or local .env) to auto-fill the remaining "
             "fields; otherwise complete them manually below."
         )
 
-    data = _post_process(_merge(scraped, gemini))
+    data = _post_process(_merge(scraped, model_data))
 
     # If nothing meaningful came back, say so clearly (an empty form otherwise
     # looks like a silent failure). The usual cause: a PCT/application number was
-    # entered (Google Patents only resolves WO/publication numbers) and Gemini's
-    # url_context cannot read the JavaScript-rendered PatentScope page.
+    # entered (Google Patents only resolves WO/publication numbers) and no
+    # supplied source contained bibliographic data.
     if not data.get("title_of_invention") and not data.get("applicants"):
         notes.append(
             "No bibliographic data found. Tip: enter the WO PUBLICATION number "
@@ -201,28 +200,38 @@ def extract_patent_data(pct_number: str = "", pdfs: list = None, biblio_text: st
     data["_meta"] = {
         "notes": notes,
         "scraped": bool(scraped),
-        "gemini": bool(gemini),
+        "ollama": bool(model_data),
     }
     return data
 
 
-def _gemini_extract(pct_number: str = "", pdfs: list = None, biblio_text: str = "") -> dict:
-    """pdfs: list of (mime_type, bytes). Returns the structured dict from Gemini."""
-    from google.genai import types
+def _pdf_text(pdfs: list) -> str:
+    """Extract selectable text from uploads; Ollama chat accepts text, not PDFs."""
+    if not pdfs:
+        return ""
+    try:
+        from pypdf import PdfReader
+        from io import BytesIO
+    except ImportError as e:
+        raise RuntimeError("pypdf is required to read uploaded PDFs.") from e
+    pages = []
+    for _, raw in pdfs:
+        try:
+            reader = PdfReader(BytesIO(raw))
+            pages.append("\n".join(page.extract_text() or "" for page in reader.pages))
+        except Exception as e:  # noqa: BLE001
+            pages.append(f"[Could not read one uploaded PDF: {e}]")
+    return "\n\n--- Next uploaded PDF ---\n\n".join(pages)
 
-    client = _client()
+
+def _ollama_extract(pct_number: str = "", pdfs: list = None, biblio_text: str = "") -> dict:
+    """Return the structured dict from Ollama Cloud's chat API."""
     pdfs = pdfs or []
 
-    contents = []
-    for mime, raw in pdfs:
-        contents.append(types.Part.from_bytes(data=raw, mime_type=mime or "application/pdf"))
-
     prompt = PROMPT
-    config_kwargs = {}
 
     if biblio_text:
-        # We already have the rendered PatentScope page — feed it directly and
-        # skip the browsing tools (url_context can't read the JS-rendered page).
+        # The browser already rendered the PatentScope page, so provide it directly.
         prompt += (
             "\n\nRendered text of the WIPO PatentScope bibliographic page for "
             "this application (use this as the authoritative latest data):\n\n"
@@ -230,33 +239,28 @@ def _gemini_extract(pct_number: str = "", pdfs: list = None, biblio_text: str = 
         )
         if pct_number:
             prompt += f"\n\nThe international / publication number is: {pct_number}"
-    elif pct_number:
+    if pdfs:
+        prompt += "\n\nText extracted from the uploaded PDF document(s):\n\n" + _pdf_text(pdfs)[:200000]
+    if pct_number and not biblio_text:
         prompt += (
             f"\n\nThe international application / publication number is: {pct_number}\n"
-            "Find its WIPO PatentScope bibliographic page "
-            "(https://patentscope.wipo.int/search/en/) and read it. "
-            "If a priority title is required (English priority application), also "
-            "read the priority document published on WIPO to obtain that title."
+            "Use only the supplied document text and any reliable bibliographic "
+            "facts present in the prompt. Never invent missing values."
         )
-        # Let the model browse to read the live bibliographic page.
-        config_kwargs["tools"] = [
-            types.Tool(url_context=types.UrlContext()),
-            types.Tool(google_search=types.GoogleSearch()),
-        ]
-
-    contents.append(prompt)
-
-    config = types.GenerateContentConfig(**config_kwargs) if config_kwargs else None
-
-    response = client.models.generate_content(
-        model=MODEL,
-        contents=contents,
-        config=config,
-    )
-
-    text = getattr(response, "text", None)
+    import urllib.error
+    import urllib.request
+    payload = json.dumps({"model": os.environ.get("OLLAMA_MODEL", MODEL), "messages": [{"role": "user", "content": prompt}], "stream": False, "options": {"temperature": 0}}).encode("utf-8")
+    api_url = os.environ.get("OLLAMA_API_URL", DEFAULT_OLLAMA_API_URL)
+    request = urllib.request.Request(api_url, data=payload, headers=_request_headers(), method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=55) as response:
+            response_data = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="replace")[:1000]
+        raise RuntimeError(f"Ollama Cloud returned HTTP {e.code}: {detail}") from e
+    text = ((response_data.get("message") or {}).get("content") or "")
     if not text or not text.strip():
-        raise RuntimeError("Gemini returned no text (tool-only or blocked response).")
+        raise RuntimeError("Ollama Cloud returned no text.")
     data = _strip_json(text)
     return _post_process(data)
 
@@ -266,8 +270,7 @@ def _name_key(name: str) -> str:
 
 
 def _merge_people(base: list, extra: list) -> list:
-    """Scraped people are the base; enrich each from the matching Gemini person
-    (by name) for any empty sub-field, then append Gemini-only people."""
+    """Enrich scraped people from matching model results, then append extras."""
     base = [dict(p) for p in (base or [])]
     extra = list(extra or [])
     if not base:
@@ -288,12 +291,12 @@ def _merge_people(base: list, extra: list) -> list:
     return base
 
 
-def _merge(scraped: dict, gemini: dict) -> dict:
-    """Scraped data is the base; Gemini fills only what scraping left empty."""
-    if not gemini:
+def _merge(scraped: dict, enrichment: dict) -> dict:
+    """Scraped data is the base; model data fills only missing values."""
+    if not enrichment:
         return dict(scraped or {})
     if not scraped:
-        return dict(gemini)
+        return dict(enrichment)
 
     out = dict(scraped)
     scalar_fields = (
@@ -302,25 +305,25 @@ def _merge(scraped: dict, gemini: dict) -> dict:
         "publication_date", "category_of_applicant", "abstract_text",
     )
     for f in scalar_fields:
-        if not out.get(f) and gemini.get(f):
-            out[f] = gemini[f]
+        if not out.get(f) and enrichment.get(f):
+            out[f] = enrichment[f]
 
     # Priority details: per-key fill-if-empty.
     sp = dict(scraped.get("priority_details") or {})
-    gp = gemini.get("priority_details") or {}
+    gp = enrichment.get("priority_details") or {}
     for k, v in gp.items():
         if not sp.get(k) and v:
             sp[k] = v
     out["priority_details"] = sp
 
-    out["applicants"] = _merge_people(scraped.get("applicants"), gemini.get("applicants"))
-    out["inventors"] = _merge_people(scraped.get("inventors"), gemini.get("inventors"))
+    out["applicants"] = _merge_people(scraped.get("applicants"), enrichment.get("applicants"))
+    out["inventors"] = _merge_people(scraped.get("inventors"), enrichment.get("inventors"))
 
-    # Page counts: scraping cannot read sheet counts, so take Gemini's.
+    # Page counts: scraping cannot read sheet counts, so use the model's.
     for k in ("description_pages", "claims_pages_listed",
               "abstract_pages_listed", "drawings_pages_listed"):
-        if not out.get(k) and gemini.get(k):
-            out[k] = gemini[k]
+        if not out.get(k) and enrichment.get(k):
+            out[k] = enrichment[k]
     return out
 
 

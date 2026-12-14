@@ -13,5 +13,5 @@ services:
     # If this repo keeps the app in a 'filler/' subfolder, uncomment:
     # rootDir: filler
     envVars:
-      - key: GEMINI_API_KEY
+      - key: OLLAMA_API_KEY
         sync: false          # set the value in the Render dashboard (kept secret)

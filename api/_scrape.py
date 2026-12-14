@@ -1,9 +1,9 @@
 """
 Key-free bibliographic scraper for the PCT Form filler.
 
-The goal: pull as much structured data as possible WITHOUT a Gemini API key, so
+The goal: pull as much structured data as possible without an Ollama Cloud key, so
 the review form is pre-filled even when no key is configured (or the key fails).
-Whatever cannot be scraped is left blank for the Gemini step / human review.
+Whatever cannot be scraped is left blank for the Ollama step / human review.
 
 Why not PatentScope directly?
     https://patentscope.wipo.int/search/en/detail.jsf?docId=WO... returns only a
@@ -219,7 +219,7 @@ def scrape_patent(number: str):
     """
     Best-effort, key-free extraction. Returns (data, note).
     On any failure returns ({}, note) - never raises - so the caller can still
-    fall back to Gemini and/or manual entry.
+    fall back to Ollama Cloud and/or manual entry.
     """
     number = (number or "").strip()
     if not number:
