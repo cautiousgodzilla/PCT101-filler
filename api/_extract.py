@@ -74,7 +74,7 @@ RESPONSE_SHAPE = """
   "applicants": [
     { "name": "string", "nationality": "string", "country_of_residence": "string", "address": "string" }
   ],
-  "category_of_applicant": "string",               // "Natural Person" or "Other than Natural Person"
+  "category_of_applicant": "string",               // one of: Natural Person, Other than Natural Person, Educational Institution, Small Entity, Startup, Others
   "inventors": [
     { "name": "string", "nationality": "string", "country_of_residence": "string", "address": "string" }
   ],
@@ -107,9 +107,12 @@ Rules — follow precisely:
    the priority application was filed in English (e.g. US, GB, AU, CA, IN, NZ,
    SG). For non-English priority applications leave "title" as "".
 4. PCT number and international filing date come from the bibliographic page.
-5. category_of_applicant: "Other than Natural Person" if any applicant name
-   contains company indicators (LTD, LIMITED, INC, CORP, GMBH, LLC, CO, KK,
-   UNIVERSITY, INSTITUTE, AB, BV, SA, PLC); otherwise "Natural Person".
+5. category_of_applicant: Choose exactly one of "Natural Person", "Other than
+   Natural Person", "Educational Institution", "Small Entity", "Startup", or
+   "Others". Choose "Educational Institution" only when the source identifies
+   it as one. Choose "Small Entity" or "Startup" only when that status is in
+   the source. Otherwise use "Other than Natural Person" for a company or other
+   organisation and "Natural Person" for individual applicants.
 6. For page counts, use the number of sheets/pages of description, claims,
    abstract and drawings if present in the documents; use 0 if unknown.
 7. If a value is unknown, use "" (or 0 for integers). Never invent data.

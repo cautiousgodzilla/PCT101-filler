@@ -48,6 +48,16 @@ _W_RPR = qn("w:rPr")
 _W_P = qn("w:p")
 _W_TR = qn("w:tr")
 
+_APPLICANT_CATEGORIES = (
+    "Natural Person",
+    "Other than Natural Person",
+    "Educational Institution",
+    "Small Entity",
+    "Startup",
+    "Others",
+)
+_CHECKED_BOX = "\uf0fc"  # Wingdings tick used by the official Form 1 template.
+
 
 def _is_simple_text_run(r):
     kids = [c for c in r if c.tag != _W_RPR]
@@ -77,6 +87,64 @@ def _merge_runs(p):
 
 def _para_text(p):
     return "".join((t.text or "") for t in p.iter(_W_T))
+
+
+def _run_like(run, text):
+    """Clone a run's formatting while replacing it with one text node."""
+    clone = deepcopy(run)
+    for child in list(clone):
+        if child.tag != _W_RPR:
+            clone.remove(child)
+    node = OxmlElement("w:t")
+    node.text = text
+    if text.startswith(" ") or text.endswith(" "):
+        node.set(qn("xml:space"), "preserve")
+    clone.append(node)
+    return clone
+
+
+def _mark_applicant_category(document, value: str):
+    """Tick exactly one official Form 1 applicant-category checkbox."""
+    selected = (value or "Other than Natural Person").strip().casefold()
+    selected_label = next(
+        (label for label in _APPLICANT_CATEGORIES if label.casefold() == selected),
+        "Other than Natural Person",
+    )
+
+    category_paragraphs = []
+    tick_style = None
+    for paragraph in document.element.iter(_W_P):
+        text = _para_text(paragraph)
+        # Match the longest label first: "Natural Person" is contained in
+        # "Other than Natural Person".
+        label = next((item for item in sorted(_APPLICANT_CATEGORIES, key=len, reverse=True)
+                      if item in text), None)
+        if label:
+            category_paragraphs.append((paragraph, label))
+            if tick_style is None:
+                tick_style = next(
+                    (run for run in paragraph.findall(_W_R) if _CHECKED_BOX in _para_text(run)),
+                    None,
+                )
+
+    if not category_paragraphs:
+        return
+    for paragraph, label in category_paragraphs:
+        runs = list(paragraph.findall(_W_R))
+        normal_style = next(
+            (run for run in runs if _CHECKED_BOX not in _para_text(run)),
+            runs[0] if runs else None,
+        )
+        if normal_style is None:
+            continue
+        for run in runs:
+            paragraph.remove(run)
+        paragraph.append(_run_like(normal_style, f"{label} ("))
+        paragraph.append(_run_like(
+            tick_style if tick_style is not None else normal_style,
+            _CHECKED_BOX if label == selected_label else " ",
+        ))
+        paragraph.append(_run_like(normal_style, ")"))
 
 
 def _replace_tokens_in_element(element, mapping):
@@ -999,6 +1067,7 @@ def _fill_form1_xml(document, data: dict, firm: dict):
     # §6 agent roster + §12(i) inventor declarations.
     _clone_agent_groups(document, firm.get("agents", []) or [])
     _clone_inventor_decl(document, inventors)
+    _mark_applicant_category(document, data.get("category_of_applicant", ""))
 
     # Scalars (title, §9 PCT, page counts, firm/agent service details, date).
     mapping = {
