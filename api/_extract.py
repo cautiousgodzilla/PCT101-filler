@@ -117,7 +117,9 @@ Rules — follow precisely:
 
 
 def _api_key():
-    return os.environ.get("OLLAMA_API_KEY")
+    # Hosts can preserve a pasted line ending in a secret value. It is invalid
+    # in an HTTP header, so normalise surrounding whitespace at the boundary.
+    return (os.environ.get("OLLAMA_API_KEY") or "").strip() or None
 
 
 def _request_headers():
