@@ -3,7 +3,7 @@
 Body (JSON):
   {
     "pct_number": "PCT/IB2023/062067",          # optional
-    "pdfs": [ {"mime": "application/pdf", "data": "<base64>"} ]   # optional
+    "pdfs": [ {"name": "RO101.pdf", "mime": "application/pdf", "data": "<base64>"} ]   # optional
   }
 
 Returns the structured patent data JSON for the review form.
@@ -50,7 +50,11 @@ class handler(BaseHTTPRequestHandler):
                     continue
                 if "," in data and data.strip().startswith("data:"):
                     data = data.split(",", 1)[1]
-                pdfs.append((f.get("mime", "application/pdf"), base64.b64decode(data)))
+                pdfs.append((
+                    f.get("mime", "application/pdf"),
+                    base64.b64decode(data),
+                    f.get("name") or f"Uploaded PDF {len(pdfs) + 1}",
+                ))
 
             biblio_text = req.get("biblio_text") or ""
 

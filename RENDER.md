@@ -75,6 +75,9 @@ git push
 | Key | Value |
 |---|---|
 | `OLLAMA_API_KEY` | your Ollama Cloud API key |
+| `OLLAMA_VISION_MAX_PAGES` | *optional* — `12` by default; maximum PDF pages rendered for DeepSeek Vision |
+| `OLLAMA_VISION_DPI` | *optional* — `200` by default; keep at this unless scans are unusually faint |
+| `OLLAMA_REQUEST_TIMEOUT_SECONDS` | *optional* — `90` by default; allows multi-page vision extraction time to complete |
 | `SUPABASE_URL` | from step 2 |
 | `SUPABASE_ANON_KEY` | from step 2 |
 | `SUPABASE_SECRET_KEY` | from step 2 (server-only) |

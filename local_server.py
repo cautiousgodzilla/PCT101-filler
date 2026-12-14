@@ -159,7 +159,11 @@ class Handler(BaseHTTPRequestHandler):
                 for f in req.get("pdfs", []) or []:
                     d = f.get("data", "")
                     if d:
-                        pdfs.append((f.get("mime", "application/pdf"), base64.b64decode(d)))
+                        pdfs.append((
+                            f.get("mime", "application/pdf"),
+                            base64.b64decode(d),
+                            f.get("name") or f"Uploaded PDF {len(pdfs) + 1}",
+                        ))
                 result = extract_patent_data(
                     pct_number=(req.get("pct_number") or "").strip(),
                     pdfs=pdfs,

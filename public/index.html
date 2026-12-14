@@ -11,7 +11,7 @@
   header { background:linear-gradient(135deg,#1e3a8a,#1d4ed8); color:#fff; padding:22px 28px; }
   header h1 { margin:0; font-size:20px; letter-spacing:.3px; }
   header p { margin:4px 0 0; opacity:.85; font-size:13px; }
-  main { max-width:1000px; margin:24px auto; padding:0 16px 60px; }
+  main { max-width:1200px; margin:24px auto; padding:0 16px 60px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:22px; margin-bottom:20px; box-shadow:0 1px 2px rgba(0,0,0,.04); }
   .card h2 { margin:0 0 4px; font-size:16px; }
   .card .hint { color:var(--muted); font-size:13px; margin:0 0 16px; }
@@ -46,6 +46,19 @@
   .chk { display:flex; align-items:center; gap:6px; font-size:13px; font-weight:500; color:#1e293b; }
   .chk input { width:auto; }
   .spin { display:inline-block; width:14px; height:14px; border:2px solid #cbd5e1; border-top-color:var(--accent); border-radius:50%; animation:spin .8s linear infinite; vertical-align:-2px; }
+  #reviewForm:not(.hidden).review-with-source { display:grid; grid-template-columns:minmax(0,1fr) minmax(340px,.72fr); gap:20px; align-items:start; }
+  #reviewForm:not(.hidden).review-with-source > .card { margin-bottom:0; }
+  .source-viewer { position:sticky; top:16px; padding:16px; }
+  .source-viewer h2 { margin-bottom:4px; }
+  .source-viewer .hint { margin-bottom:12px; }
+  .pdf-preview-frame { width:100%; height:calc(100vh - 195px); min-height:520px; border:1px solid var(--line); border-radius:8px; background:#f8fafc; }
+  .pdf-preview-link { display:inline-block; margin-top:10px; font-size:13px; color:var(--accent2); }
+  @media (max-width:850px) {
+    #reviewForm:not(.hidden).review-with-source { display:block; }
+    #reviewForm:not(.hidden).review-with-source > .card { margin-bottom:20px; }
+    .source-viewer { position:static; }
+    .pdf-preview-frame { height:640px; min-height:420px; }
+  }
   @keyframes spin { to { transform:rotate(360deg); } }
 </style>
 </head>
@@ -176,6 +189,17 @@
         <span id="genstatus"></span>
       </div>
     </section>
+
+    <aside class="card source-viewer hidden" id="sourceViewer" aria-label="Uploaded source PDF preview">
+      <h2>Source PDF check</h2>
+      <p class="hint">Review the uploaded RO/101 or other source alongside the extracted fields. The preview does not depend on PatentScope.</p>
+      <div class="field">
+        <label for="pdfPreviewPicker">Document shown</label>
+        <select id="pdfPreviewPicker"></select>
+      </div>
+      <iframe class="pdf-preview-frame" id="pdfPreview" title="Selected source PDF"></iframe>
+      <a class="pdf-preview-link" id="pdfPreviewOpen" href="#" target="_blank" rel="noopener">Open selected PDF in a new tab</a>
+    </aside>
   </form>
 </main>
 

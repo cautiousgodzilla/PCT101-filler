@@ -5,8 +5,9 @@ Two complementary sources are supported (you can combine them):
 
   * A PCT / WO number  -> Ollama Cloud reads the PatentScope bibliographic
     HTML text supplied by the browser.
-  * One or more uploaded PDFs (RO/101, IB-306, ISR, priority document) which are
-    converted to text before being sent to Ollama Cloud.
+  * One or more uploaded PDFs (RO/101, IB-306, ISR, priority document). Their
+    selectable text is read with pypdf as an independent backup source and their
+    rendered pages are sent to the vision-capable Ollama model.
 
 The result is the structured JSON the front-end review form edits before it is
 sent to /api/generate.
@@ -22,6 +23,9 @@ Requirements baked into the prompt:
 import json
 import os
 import re
+from base64 import b64encode
+from io import BytesIO
+from typing import List, Optional
 
 try:
     from _scrape import scrape_patent
@@ -116,6 +120,11 @@ Rules — follow precisely:
 6. For page counts, use the number of sheets/pages of description, claims,
    abstract and drawings if present in the documents; use 0 if unknown.
 7. If a value is unknown, use "" (or 0 for integers). Never invent data.
+8. When uploaded PDF page images are provided, inspect them visually. They are
+   especially important for scanned RO/101 forms, tick boxes, tables, addresses
+   and any text pypdf could not recover. Selectable PDF text is an independent
+   backup source; reconcile conflicts against the visible page and the latest
+   PatentScope bibliographic text.
 """
 
 
@@ -165,6 +174,8 @@ def extract_patent_data(pct_number: str = "", pdfs: list = None, biblio_text: st
     """
     pdfs = pdfs or []
     notes = []
+    pdf_context = _prepare_pdf_context(pdfs)
+    notes.extend(_pdf_notes(pdf_context))
 
     scraped = {}
     if biblio_text:
@@ -178,10 +189,34 @@ def extract_patent_data(pct_number: str = "", pdfs: list = None, biblio_text: st
     if _api_key():
         if pct_number or pdfs or biblio_text:
             try:
-                model_data = _ollama_extract(pct_number, pdfs, biblio_text)
+                model_data = _ollama_extract(
+                    pct_number,
+                    biblio_text,
+                    pdf_text=pdf_context["text"],
+                    pdf_images=pdf_context["images"],
+                )
                 notes.append("Ollama Cloud extraction succeeded.")
             except Exception as e:  # noqa: BLE001
-                notes.append(f"Ollama Cloud extraction failed ({e.__class__.__name__}: {e}).")
+                # A text-only retry keeps selectable PDF text useful even if a
+                # model deployment temporarily refuses image input.
+                if pdf_context["images"] and (pdf_context["text"] or biblio_text):
+                    try:
+                        model_data = _ollama_extract(
+                            pct_number,
+                            biblio_text,
+                            pdf_text=pdf_context["text"],
+                            pdf_images=[],
+                        )
+                        notes.append(
+                            "Ollama Cloud vision request failed; pypdf text backup extraction succeeded."
+                        )
+                    except Exception as text_error:  # noqa: BLE001
+                        notes.append(
+                            "Ollama Cloud extraction failed "
+                            f"({text_error.__class__.__name__}: {text_error})."
+                        )
+                else:
+                    notes.append(f"Ollama Cloud extraction failed ({e.__class__.__name__}: {e}).")
     else:
         notes.append(
             "OLLAMA_API_KEY not set - used scraping only. "
@@ -206,32 +241,147 @@ def extract_patent_data(pct_number: str = "", pdfs: list = None, biblio_text: st
         "notes": notes,
         "scraped": bool(scraped),
         "ollama": bool(model_data),
+        "documents": pdf_context["documents"],
+        "vision_pages": len(pdf_context["images"]),
     }
     return data
 
 
-def _pdf_text(pdfs: list) -> str:
-    """Extract selectable text from uploads; Ollama chat accepts text, not PDFs."""
+def _pdf_parts(pdf: tuple, index: int) -> tuple[str, bytes, str]:
+    """Return mime, bytes and a safe display name from old/new upload tuples."""
+    mime = pdf[0] if len(pdf) > 0 else "application/pdf"
+    raw = pdf[1] if len(pdf) > 1 else b""
+    name = pdf[2] if len(pdf) > 2 and pdf[2] else f"Uploaded PDF {index}"
+    if not isinstance(raw, bytes):
+        raw = bytes(raw)
+    return str(mime), raw, str(name)
+
+
+def _bounded_env_int(name: str, default: int, minimum: int, maximum: int) -> int:
+    try:
+        value = int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(maximum, value))
+
+
+def _prepare_pdf_context(pdfs: list) -> dict:
+    """Build independent pypdf-text and rendered-page inputs for Ollama.
+
+    The text path deliberately remains active even when vision works: it makes
+    ordinary digital PDFs cheaper/easier to parse and is a usable fallback when
+    image input is unavailable. Rendering is capped to bound request size; the
+    cap can be increased on Render with OLLAMA_VISION_MAX_PAGES.
+    """
+    context = {"text": "", "images": [], "documents": []}
     if not pdfs:
-        return ""
+        return context
+
     try:
         from pypdf import PdfReader
-        from io import BytesIO
-    except ImportError as e:
-        raise RuntimeError("pypdf is required to read uploaded PDFs.") from e
-    pages = []
-    for _, raw in pdfs:
+    except ImportError:
+        PdfReader = None
+
+    text_chunks = []
+    for index, pdf in enumerate(pdfs, start=1):
+        mime, raw, name = _pdf_parts(pdf, index)
+        record = {
+            "name": name,
+            "mime": mime,
+            "bytes": len(raw),
+            "pypdf_pages": 0,
+            "pypdf_characters": 0,
+            "pypdf_status": "unavailable" if PdfReader is None else "not_read",
+            "vision_pages_rendered": 0,
+            "vision_status": "not_rendered",
+        }
+        context["documents"].append(record)
+        if PdfReader is None:
+            continue
         try:
             reader = PdfReader(BytesIO(raw))
-            pages.append("\n".join(page.extract_text() or "" for page in reader.pages))
+            if reader.is_encrypted:
+                reader.decrypt("")
+            record["pypdf_pages"] = len(reader.pages)
+            text = "\n".join(page.extract_text() or "" for page in reader.pages).strip()
+            record["pypdf_characters"] = len(text)
+            record["pypdf_status"] = "text_extracted" if text else "no_selectable_text"
+            if text:
+                text_chunks.append(f"--- {name} ---\n{text}")
         except Exception as e:  # noqa: BLE001
-            pages.append(f"[Could not read one uploaded PDF: {e}]")
-    return "\n\n--- Next uploaded PDF ---\n\n".join(pages)
+            record["pypdf_status"] = f"failed: {e.__class__.__name__}"
+
+    context["text"] = "\n\n".join(text_chunks)
+
+    try:
+        # PyMuPDF's current import is `pymupdf`; older compatible releases use
+        # `fitz`, so retain that import as a deployment compatibility fallback.
+        try:
+            import pymupdf
+        except ImportError:  # pragma: no cover - depends on PyMuPDF version
+            import fitz as pymupdf
+    except ImportError:
+        for record in context["documents"]:
+            record["vision_status"] = "unavailable (PyMuPDF is not installed)"
+        return context
+
+    max_pages = _bounded_env_int("OLLAMA_VISION_MAX_PAGES", 12, 1, 40)
+    dpi = _bounded_env_int("OLLAMA_VISION_DPI", 200, 100, 300)
+    scale = dpi / 72
+    for index, pdf in enumerate(pdfs, start=1):
+        if len(context["images"]) >= max_pages:
+            context["documents"][index - 1]["vision_status"] = "skipped (page limit reached)"
+            continue
+        _, raw, _ = _pdf_parts(pdf, index)
+        record = context["documents"][index - 1]
+        try:
+            document = pymupdf.open(stream=raw, filetype="pdf")
+            page_count = len(document)
+            pages_to_render = min(page_count, max_pages - len(context["images"]))
+            for page_number in range(pages_to_render):
+                pixmap = document[page_number].get_pixmap(
+                    matrix=pymupdf.Matrix(scale, scale), alpha=False
+                )
+                try:
+                    image = pixmap.tobytes("jpeg", jpg_quality=82)
+                except TypeError:  # compatibility with older PyMuPDF releases
+                    image = pixmap.tobytes("jpeg")
+                context["images"].append(b64encode(image).decode("ascii"))
+                record["vision_pages_rendered"] += 1
+            document.close()
+            if pages_to_render < page_count:
+                record["vision_status"] = f"partial ({pages_to_render} of {page_count} pages; limit reached)"
+            elif page_count:
+                record["vision_status"] = "rendered"
+            else:
+                record["vision_status"] = "no_pages"
+        except Exception as e:  # noqa: BLE001
+            record["vision_status"] = f"failed: {e.__class__.__name__}"
+    return context
 
 
-def _ollama_extract(pct_number: str = "", pdfs: list = None, biblio_text: str = "") -> dict:
+def _pdf_notes(context: dict) -> list[str]:
+    """Make the source/fallback state transparent to the review screen."""
+    notes = []
+    for doc in context["documents"]:
+        text = doc["pypdf_characters"]
+        rendered = doc["vision_pages_rendered"]
+        notes.append(
+            f"{doc['name']}: pypdf read {text:,} selectable character(s) from "
+            f"{doc['pypdf_pages']} page(s); vision {doc['vision_status']} "
+            f"({rendered} page image(s))."
+        )
+    return notes
+
+
+def _ollama_extract(
+    pct_number: str = "",
+    biblio_text: str = "",
+    pdf_text: str = "",
+    pdf_images: Optional[List[str]] = None,
+) -> dict:
     """Return the structured dict from Ollama Cloud's chat API."""
-    pdfs = pdfs or []
+    pdf_images = pdf_images or []
 
     prompt = PROMPT
 
@@ -244,8 +394,14 @@ def _ollama_extract(pct_number: str = "", pdfs: list = None, biblio_text: str = 
         )
         if pct_number:
             prompt += f"\n\nThe international / publication number is: {pct_number}"
-    if pdfs:
-        prompt += "\n\nText extracted from the uploaded PDF document(s):\n\n" + _pdf_text(pdfs)[:200000]
+    if pdf_text:
+        prompt += "\n\nSelectable text extracted by pypdf from the uploaded PDF document(s) (backup source):\n\n" + pdf_text[:200000]
+    if pdf_images:
+        prompt += (
+            "\n\nRendered page images from the uploaded PDF document(s) are attached to this "
+            "message. Inspect every image for fields and check boxes that are not present "
+            "in the selectable text."
+        )
     if pct_number and not biblio_text:
         prompt += (
             f"\n\nThe international application / publication number is: {pct_number}\n"
@@ -254,11 +410,16 @@ def _ollama_extract(pct_number: str = "", pdfs: list = None, biblio_text: str = 
         )
     import urllib.error
     import urllib.request
-    payload = json.dumps({"model": os.environ.get("OLLAMA_MODEL", MODEL), "messages": [{"role": "user", "content": prompt}], "stream": False, "options": {"temperature": 0}}).encode("utf-8")
+    message = {"role": "user", "content": prompt}
+    if pdf_images:
+        # Ollama's chat API accepts base64-encoded images alongside the text.
+        message["images"] = pdf_images
+    payload = json.dumps({"model": os.environ.get("OLLAMA_MODEL", MODEL), "messages": [message], "stream": False, "options": {"temperature": 0}}).encode("utf-8")
     api_url = os.environ.get("OLLAMA_API_URL", DEFAULT_OLLAMA_API_URL)
     request = urllib.request.Request(api_url, data=payload, headers=_request_headers(), method="POST")
     try:
-        with urllib.request.urlopen(request, timeout=55) as response:
+        timeout = _bounded_env_int("OLLAMA_REQUEST_TIMEOUT_SECONDS", 90, 20, 180)
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             response_data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")[:1000]

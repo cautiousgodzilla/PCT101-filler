@@ -107,6 +107,50 @@
       r.readAsDataURL(file);
     });
 
+  let previewUrl = null;
+  let previewSources = [];
+
+  function clearPreviewUrl() {
+    const frame = $("pdfPreview");
+    frame.removeAttribute("src");
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = null;
+  }
+
+  function showPreview(index) {
+    const source = previewSources[index];
+    if (!source) return;
+    clearPreviewUrl();
+    previewUrl = URL.createObjectURL(source.file);
+    $("pdfPreview").src = previewUrl;
+    $("pdfPreviewOpen").href = previewUrl;
+  }
+
+  function setPreviewSources(sources) {
+    previewSources = sources;
+    const viewer = $("sourceViewer");
+    const picker = $("pdfPreviewPicker");
+    picker.replaceChildren();
+    if (!sources.length) {
+      clearPreviewUrl();
+      viewer.classList.add("hidden");
+      $("reviewForm").classList.remove("review-with-source");
+      return;
+    }
+    sources.forEach((source, index) => picker.add(new Option(source.name, String(index))));
+    viewer.classList.remove("hidden");
+    $("reviewForm").classList.add("review-with-source");
+    showPreview(0);
+  }
+
+  function showDownloadedRo101(blob, name) {
+    const uploads = Array.from($("pdfs").files).map((file) => ({ name: file.name, file }));
+    const downloaded = new File([blob], name, { type: "application/pdf" });
+    setPreviewSources(uploads.concat({ name: `${name} (downloaded)`, file: downloaded }));
+    $("pdfPreviewPicker").value = String(previewSources.length - 1);
+    showPreview(previewSources.length - 1);
+  }
+
   function setStatus(el, msg, cls) {
     el.className = cls || "";
     el.innerHTML = msg;
@@ -114,9 +158,14 @@
 
   // ---- events ----
   $("pdfs").addEventListener("change", () => {
-    const names = Array.from($("pdfs").files).map((f) => f.name);
+    const files = Array.from($("pdfs").files);
+    const names = files.map((f) => f.name);
     $("filelist").textContent = names.length ? "Attached: " + names.join(", ") : "";
+    setPreviewSources(files.map((file) => ({ name: file.name, file })));
   });
+
+  $("pdfPreviewPicker").addEventListener("change", () => showPreview(Number($("pdfPreviewPicker").value)));
+  window.addEventListener("beforeunload", clearPreviewUrl);
 
   $("btnManual").addEventListener("click", () => fillForm({}));
 
@@ -145,10 +194,12 @@
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       const blob = new Blob([bytes], { type: "application/pdf" });
+      const filename = `RO101_${num.replace(/[^A-Za-z0-9]/g, "_")}.pdf`;
+      showDownloadedRo101(blob, filename);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `RO101_${num.replace(/[^A-Za-z0-9]/g, "_")}.pdf`;
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -172,7 +223,7 @@
     $("btnExtract").disabled = true;
     try {
       const pdfs = await Promise.all(
-        files.map(async (f) => ({ mime: f.type || "application/pdf", data: await fileToB64(f) }))
+        files.map(async (f) => ({ name: f.name, mime: f.type || "application/pdf", data: await fileToB64(f) }))
       );
 
       // 1) PRIMARY: scrape the live PatentScope page (rendered text + RO/101 PDF).
@@ -187,7 +238,14 @@
             biblioText = sd.biblio_text || "";
             preNotes.push("PatentScope page scraped.");
             if (sd.ro101 && sd.ro101.pdf_base64) {
-              pdfs.push({ mime: "application/pdf", data: sd.ro101.pdf_base64 });
+              const roName = `RO101_${pct.replace(/[^A-Za-z0-9]/g, "_")}.pdf`;
+              pdfs.push({ name: roName, mime: "application/pdf", data: sd.ro101.pdf_base64 });
+              try {
+                const bin = atob(sd.ro101.pdf_base64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                showDownloadedRo101(new Blob([bytes], { type: "application/pdf" }), roName);
+              } catch (_) { /* extraction can continue even if only the preview fails */ }
               preNotes.push("RO/101 PDF retrieved from PatentScope.");
             }
           } else {
