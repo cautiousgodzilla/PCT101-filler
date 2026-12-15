@@ -161,6 +161,7 @@ def scrape_google_patents(number: str) -> dict:
                               "country_of_residence": "", "address": ""})
         elif scheme == "assignee":
             applicants.append({"name": name, "nationality": "",
+                              "_inferred": {"name": "Listed assignee in Google Patents"},
                               "country_of_residence": "", "address": ""})
 
     intl_app = ""
@@ -202,9 +203,11 @@ def scrape_google_patents(number: str) -> dict:
         "priority_details": {
             "country": "", "application_number": "", "filing_date": priority_date,
             "applicant_name": ", ".join(applicant_names), "title": "", "ipc": "",
+            "_inferred": {"applicant_name": "Current assignee in Google Patents"},
         },
         "applicants": applicants,
         "category_of_applicant": _category_for(applicant_names),
+        "_inferred": {"category_of_applicant": "Listed assignee name"},
         "inventors": inventors,
         "applicant_name": ", ".join(applicant_names),
         "abstract_text": abstract,

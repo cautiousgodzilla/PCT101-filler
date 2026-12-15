@@ -1132,7 +1132,20 @@ def fill_form(form_id: str, data: dict, user_email: str = "") -> bytes:
     # Form 2 — scalar-only fill; the XML engine preserves the template's run
     # styling (incl. the now-12pt bold title).
     mapping = _scalar_replacements(data, firm)
+    mapping["title_of_invention"] = (mapping["title_of_invention"] or "").upper()
+    if len(data.get("applicants") or []) > 1:
+        _clone_data_rows(document, "{applicant_address}", [
+            {"applicant_name": a.get("name", ""), "applicant_nationality": a.get("nationality", ""),
+             "applicant_address": normalize_address(a.get("address", ""), "")}
+            for a in data["applicants"]
+        ])
     _replace_tokens_in_element(document.element, mapping)
+    if "specification" in data:
+        if __package__:
+            from ._specification import append_specification
+        else:
+            from _specification import append_specification
+        document = append_specification(document, data["specification"], mapping["title_of_invention"])
     buf = io.BytesIO()
     document.save(buf)
     return buf.getvalue()

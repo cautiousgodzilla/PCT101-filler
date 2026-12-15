@@ -7,7 +7,7 @@ Patent Office PCT national-phase forms:
 | Form | Title |
 |------|-------|
 | **Form 1** | Application for Grant of Patent |
-| **Form 2** | Provisional / Complete Specification cover |
+| **Form 2** | Complete specification cover with optional Word body |
 | **Form 3** | Statement and Undertaking under Section 8 |
 | **Form 5** | Declaration as to Inventorship |
 
@@ -92,7 +92,37 @@ file automatically (existing env vars win). `/api/generate` works without any ke
 (it only needs the reviewed data), so you can fill the form manually and download
 a FORM 1 even offline.
 
-## How extraction works (scrape first, AI fills the gaps)
+## Uploads and local testing
+
+For English scans, place [eng.traineddata](https://github.com/tesseract-ocr/tessdata_fast/blob/main/eng.traineddata)
+in `.tessdata/` or set `TESSDATA_PREFIX` to its directory. The Docker build installs
+English OCR data. With an Ollama key, the server sends each page image separately
+to DeepSeek with selectable text from that page. Before merging pages, it
+checks RO/101 roles against labelled rows, using local OCR for scans even
+when vision succeeds. Incomplete role rows trigger a review warning.
+PDF uploads allow up to 12 seconds per vision call within a shared 45-second
+cloud budget. The app stops starting OCR after 55 seconds. These limits
+leave room for fallback on small scans, though a running OCR job can overrun.
+Unparsed fallback text may also be sent to the model. Without a key, the local
+English ePCT parser reads labelled RO/101 rows using selectable text or OCR.
+The default 12-page budget spans all uploads. Later pages contribute selectable
+text only. Review page-level notes and compare fields with the source preview.
+Run `python -m unittest discover -s tests -v` for offline tests.
+
+Select Form 2 and optionally attach a Word .docx body without a cover (15 MiB
+maximum before base64 encoding, subject to lower hosting limits). It is sent
+only to the generation endpoint. The server uses the uploaded package, replaces
+headers and footers, and adds the cover ahead of the body. Use a clean copy
+without comments, revisions or confidential metadata. Review pagination, wide
+tables and drawings before filing. Line numbering starts enabled and recognises
+standalone English abstract, drawings, description and claims headings.
+Form 2 uses black text, bold section headings and bold capitals for the title
+and abstract. Prose paragraphs are labelled [0001], [0002] and so on, including
+the abstract. Claims and Word lists keep their own numbering. Use Word's Title
+and Heading styles for custom headings. Check existing paragraph references
+after renumbering.
+
+## How extraction works
 
 `/api/extract` never hard-fails on a missing/broken key. It runs in two layers:
 
@@ -111,8 +141,8 @@ a FORM 1 even offline.
    as the base — the model only fills empty fields** (and enriches each
    inventor/applicant by name).
 
-If no key is set (or Ollama errors), the form is still pre-filled from the scrape
-and a note explains what was skipped; the reviewer completes the rest manually.
+If no key is set or Ollama fails, available local RO/101 and public record
+fields are returned. Empty results leave the review form unchanged.
 
 ### Why not scrape PatentScope directly?
 

@@ -8,6 +8,11 @@ FROM mcr.microsoft.com/playwright/python:v1.49.1-jammy
 
 WORKDIR /app
 
+# PyMuPDF includes the OCR engine. Install only the English language data.
+RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr-eng \
+    && mkdir -p /app/.tessdata \
+    && cp /usr/share/tesseract-ocr/*/tessdata/eng.traineddata /app/.tessdata/
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 

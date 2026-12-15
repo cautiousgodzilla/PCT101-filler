@@ -1,8 +1,56 @@
 /* PCT -> FORM 1 filler front-end */
+import { ReviewInferences } from "./inferences.js";
 (() => {
   "use strict";
 
   const $ = (id) => document.getElementById(id);
+  let nextNoteId = 0;
+  let hasRequest = false;
+
+  function reviewCount() {
+    const count = $("reviewForm").querySelectorAll(".inferred").length;
+    const summary = $("inferenceSummary");
+    summary.classList.toggle("hidden", !count);
+    summary.textContent = count ? `${count} inferred ${count === 1 ? "value" : "values"} highlighted. Verify or edit each suggestion before generating. An address alone does not establish nationality or residence.` : "";
+    return count;
+  }
+
+  function clearSuggestion(input) {
+    input.classList.remove("inferred");
+    input.removeAttribute("aria-describedby");
+    input.parentElement.querySelector(".inference-note")?.remove();
+  }
+
+  function flag(input, reason) {
+    clearSuggestion(input);
+    if (!reason || !input.value) return;
+    const note = document.createElement("span");
+    note.id = "inference-" + (++nextNoteId);
+    note.className = "inference-note";
+    const label = document.createElement("strong");
+    label.textContent = "Inferred. ";
+    note.append(label, reason.replace(/[. ]+$/, "") + ". ",
+      hasRequest ? "Not stated explicitly in the RO/101." : "No explicit value found in the source.");
+    const confirm = document.createElement("button");
+    confirm.type = "button";
+    confirm.textContent = "Verified";
+    confirm.addEventListener("click", () => {
+      clearSuggestion(input);
+      reviewCount();
+      input.focus();
+    });
+    note.append(confirm);
+    input.classList.add("inferred");
+    input.setAttribute("aria-describedby", note.id);
+    input.after(note);
+  }
+
+  $("reviewForm").addEventListener("input", event => {
+    if (event.target.classList.contains("inferred")) {
+      clearSuggestion(event.target);
+      reviewCount();
+    }
+  });
 
   function personRow(kind, p = {}) {
     const block = document.createElement("div");
@@ -24,7 +72,13 @@
     block.querySelector(".f-nationality").value = p.nationality || "";
     block.querySelector(".f-country").value = p.country_of_residence || "";
     block.querySelector(".f-address").value = p.address || "";
-    block.querySelector(".rm").addEventListener("click", () => block.remove());
+    for (const [field, selector] of Object.entries({
+      name: ".f-name", nationality: ".f-nationality", country_of_residence: ".f-country", address: ".f-address"
+    })) flag(block.querySelector(selector), p._inferred?.[field]);
+    block.querySelector(".rm").addEventListener("click", () => {
+      block.remove();
+      reviewCount();
+    });
     return block;
   }
 
@@ -43,6 +97,7 @@
 
   function fillForm(d) {
     d = d || {};
+    hasRequest = Boolean(d._meta?.ro101 || d.is_ro101);
     $("title_of_invention").value = d.title_of_invention || "";
     $("international_application_no").value = d.international_application_no || "";
     $("international_filing_date").value = d.international_filing_date || "";
@@ -53,20 +108,28 @@
     $("pr_applicant_name").value = pr.applicant_name || "";
     $("pr_title").value = pr.title || "";
     $("pr_ipc").value = pr.ipc || "";
-    if (d.category_of_applicant) $("category_of_applicant").value = d.category_of_applicant;
-    $("application_number").value = d.application_number || "";
-    $("filing_date").value = d.filing_date || "";
+    $("category_of_applicant").value = d.category_of_applicant || "Other than Natural Person";
+    if (d.application_number) $("application_number").value = d.application_number;
+    if (d.filing_date) $("filing_date").value = d.filing_date;
     ["description_pages", "claims_pages_listed", "abstract_pages_listed", "drawings_pages_listed"].forEach((k) => {
-      $(k).value = d[k] != null ? d[k] : "";
+      $(k).value = d[k] || "";
+      flag($(k), d._inferred?.[k]);
     });
+    for (const key of ["title_of_invention", "international_application_no", "international_filing_date", "application_number", "filing_date"]) {
+      flag($(key), d._inferred?.[key]);
+    }
+    for (const key of ["country", "application_number", "filing_date", "applicant_name", "title", "ipc"]) {
+      flag($("pr_" + key), pr._inferred?.[key]);
+    }
+    flag($("category_of_applicant"), d.category_of_applicant
+      ? d._inferred?.category_of_applicant : "Default applicant category");
 
     $("applicants").innerHTML = "";
     (d.applicants && d.applicants.length ? d.applicants : [{}]).forEach((a) => addPerson("applicant", a));
     $("inventors").innerHTML = "";
-    (d.inventors && d.inventors.length ? d.inventors : [{}]).forEach((i) => addPerson("inventor", i));
+    (d.inventors && d.inventors.length ? d.inventors : [{}]).forEach((i) => addPerson("inventor", ReviewInferences.suggest(i)));
+    reviewCount();
 
-    $("reviewForm").classList.remove("hidden");
-    $("reviewForm").scrollIntoView({ behavior: "smooth" });
   }
 
   function collectForm() {
@@ -126,20 +189,24 @@
     $("pdfPreviewOpen").href = previewUrl;
   }
 
+  function togglePreview(open) {
+    $("sourceViewer").classList.toggle("hidden", !open);
+    $("reviewForm").classList.toggle("review-with-source", open);
+    $("toggleSource").setAttribute("aria-expanded", String(open));
+    $("toggleSource").textContent = open ? "Hide source PDF" : "Show source PDF";
+  }
+
   function setPreviewSources(sources) {
     previewSources = sources;
-    const viewer = $("sourceViewer");
+    $("toggleSource").classList.toggle("hidden", !sources.length);
+    togglePreview(Boolean(sources.length));
     const picker = $("pdfPreviewPicker");
     picker.replaceChildren();
     if (!sources.length) {
       clearPreviewUrl();
-      viewer.classList.add("hidden");
-      $("reviewForm").classList.remove("review-with-source");
       return;
     }
     sources.forEach((source, index) => picker.add(new Option(source.name, String(index))));
-    viewer.classList.remove("hidden");
-    $("reviewForm").classList.add("review-with-source");
     showPreview(0);
   }
 
@@ -153,7 +220,12 @@
 
   function setStatus(el, msg, cls) {
     el.className = cls || "";
-    el.innerHTML = msg;
+    el.textContent = msg;
+    if (cls === "status-busy") {
+      const spinner = document.createElement("span");
+      spinner.className = "spin";
+      el.prepend(spinner, " ");
+    }
   }
 
   // ---- events ----
@@ -167,7 +239,19 @@
   $("pdfPreviewPicker").addEventListener("change", () => showPreview(Number($("pdfPreviewPicker").value)));
   window.addEventListener("beforeunload", clearPreviewUrl);
 
-  $("btnManual").addEventListener("click", () => fillForm({}));
+  addPerson("applicant");
+  addPerson("inventor");
+  $("toggleSource").addEventListener("click", () => togglePreview($("sourceViewer").classList.contains("hidden")));
+  $("hideSource").addEventListener("click", () => {
+    togglePreview(false);
+    $("toggleSource").focus({ preventScroll: true });
+  });
+  $("form2").addEventListener("change", () => $("specField").classList.toggle("hidden", !$("form2").checked));
+  $("specification").addEventListener("change", () => $("clearSpec").classList.toggle("hidden", !$("specification").files.length));
+  $("clearSpec").addEventListener("click", () => {
+    $("specification").value = "";
+    $("clearSpec").classList.add("hidden");
+  });
 
   // Download the RO/101 Request form PDF via the PatentScope browser scraper.
   $("btnRo101").addEventListener("click", async () => {
@@ -177,7 +261,7 @@
       setStatus(status, "Enter the international / publication number first.", "status-err");
       return;
     }
-    setStatus(status, '<span class="spin"></span> Fetching RO/101 from PatentScope…', "status-busy");
+    setStatus(status, "Fetching RO/101 from PatentScope…", "status-busy");
     $("btnRo101").disabled = true;
     try {
       const res = await fetch(`/api/scrape?docId=${encodeURIComponent(num)}&pdf=1`, { headers: await Auth.getAuthHeader() });
@@ -230,7 +314,7 @@
       let biblioText = "";
       const preNotes = [];
       if (pct) {
-        setStatus(status, '<span class="spin"></span> Reading PatentScope…', "status-busy");
+        setStatus(status, "Reading PatentScope…", "status-busy");
         try {
           const sres = await fetch(`/api/scrape?docId=${encodeURIComponent(pct)}&pdf=1`, { headers: await Auth.getAuthHeader() });
           const sd = await sres.json().catch(() => ({}));
@@ -257,7 +341,7 @@
       }
 
       // 2) Extract structured fields from PatentScope and PDF text via Ollama Cloud.
-      setStatus(status, '<span class="spin"></span> Extracting fields…', "status-busy");
+      setStatus(status, pdfs.length ? "Reading PDFs one page at a time…" : "Extracting bibliographic fields…", "status-busy");
       const res = await fetch("/api/extract", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(await Auth.getAuthHeader()) },
@@ -265,13 +349,18 @@
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Extraction failed");
-      fillForm(data);
       const meta = data._meta || {};
-      const notes = preNotes.concat(meta.notes || []).map((n) => "• " + n).join("<br>");
-      setStatus(status, "✓ Data extracted — please review carefully." + (notes ? "<br>" + notes : ""), "status-ok");
+      const notes = preNotes.concat(meta.notes || []).map((n) => "• " + n);
+      if (meta.status === "empty" || (!meta.status && !data.title_of_invention && !data.applicants?.length)) {
+        setStatus(status, ["No fields extracted. Your entries are unchanged.", ...notes].join("\n"), "status-err");
+        return;
+      }
+      const partial = meta.status === "partial";
+      fillForm(data);
+      setStatus(status, [partial ? "Partial extraction. Review the details below." : "Data extracted. Review each field.", ...notes].join("\n"),
+        partial ? "status-partial" : "status-ok");
     } catch (e) {
       setStatus(status, "✗ " + e.message + " — you can still fill the form manually.", "status-err");
-      fillForm({});
     } finally {
       $("btnExtract").disabled = false;
     }
@@ -284,12 +373,23 @@
 
   $("reviewForm").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const count = reviewCount();
+    if (count && !window.confirm(`${count} inferred ${count === 1 ? "value remains" : "values remain"} unverified. Generated forms will use these values without highlighting. Continue?`)) {
+      $("reviewForm").querySelector(".inferred").focus();
+      return;
+    }
     const gs = $("genstatus");
-    setStatus(gs, '<span class="spin"></span> Generating…', "status-busy");
+    setStatus(gs, "Generating…", "status-busy");
     $("btnGenerate").disabled = true;
     try {
       const payload = collectForm();
       if (!payload.forms.length) throw new Error("Select at least one form to generate.");
+      const spec = $("specification").files[0];
+      if (spec && payload.forms.includes("2")) {
+        if (!/\.docx$/i.test(spec.name) || !spec.size || spec.size > 15 * 1024 * 1024)
+          throw new Error("Choose a non-empty .docx specification up to 15 MB.");
+        payload.specification = await fileToB64(spec);
+      }
       const res = await fetch("/api/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(await Auth.getAuthHeader()) },

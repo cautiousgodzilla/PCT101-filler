@@ -65,5 +65,7 @@ class handler(BaseHTTPRequestHandler):
                 self._send_file(fill_form(forms[0], data), DOCX_MIME, f"{slug}_Form_{forms[0]}.docx")
             else:
                 self._send_file(build_zip(forms, data), "application/zip", f"{slug}_Forms.zip")
+        except ValueError as e:
+            self._send_json(400, {"error": str(e)})
         except Exception as e:  # noqa: BLE001
             self._send_json(500, {"error": str(e)})

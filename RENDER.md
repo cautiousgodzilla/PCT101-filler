@@ -75,13 +75,19 @@ git push
 | Key | Value |
 |---|---|
 | `OLLAMA_API_KEY` | your Ollama Cloud API key |
-| `OLLAMA_VISION_MAX_PAGES` | *optional* — `12` by default; maximum PDF pages rendered for DeepSeek Vision |
-| `OLLAMA_VISION_DPI` | *optional* — `200` by default; keep at this unless scans are unusually faint |
-| `OLLAMA_REQUEST_TIMEOUT_SECONDS` | *optional* — `90` by default; allows multi-page vision extraction time to complete |
+| `OLLAMA_MODEL` | *optional* — defaults to `deepseek-v4.1-flash:cloud`. Choose an image-capable model. |
+| `OLLAMA_VISION_MAX_PAGES` | *optional* — `12` by default across all attachments. Later pages contribute selectable text only. |
+| `OLLAMA_VISION_DPI` | *optional* — `150` by default for per-page vision requests |
+| `OLLAMA_REQUEST_TIMEOUT_SECONDS` | *optional* — `35` by default per cloud request |
+| `OLLAMA_TOTAL_TIMEOUT_SECONDS` | *optional* — `120` by default. No new cloud requests start after this budget expires. Local fallback may still take time. |
 | `SUPABASE_URL` | from step 2 |
 | `SUPABASE_ANON_KEY` | from step 2 |
 | `SUPABASE_SECRET_KEY` | from step 2 (server-only) |
 | `FIRM_CONFIG_JSON` | *optional* — only if you did NOT seed the DB. Minified `firm_config.json`: `python -c "import json;print(json.dumps(json.load(open('firm_config.json'))))"` → paste the one line |
+
+For PDF uploads the server also caps vision requests at 12 seconds each
+and the shared cloud budget at 45 seconds. New local OCR work stops at
+55 seconds. A running OCR operation can finish later.
 
 Saving env vars triggers a redeploy. (Your local `.env` is **not** pushed, so
 these must be set here.)

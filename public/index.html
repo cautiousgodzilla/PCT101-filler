@@ -35,7 +35,16 @@
   .row-block .rm { position:absolute; top:10px; right:10px; }
   .bar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
   .spacer { flex:1; }
-  #status { font-size:13px; margin-left:8px; }
+  #status { font-size:13px; white-space:pre-line; overflow-wrap:anywhere; }
+  .status-partial { color:#92400e; }
+  .field .inferred { background:#fffbdf; border:2px solid #b77913; padding:8px 9px; }
+  .inference-note { display:block; margin-top:5px; font-size:12px; color:#794308; line-height:1.45; }
+  .inference-note button { padding:2px 4px; margin-left:4px; font-size:12px; color:#713f12; text-decoration:underline; background:transparent; }
+  #inferenceSummary { clear:both; background:#fffbeb; color:#713f12; padding:12px; border-left:4px solid #b77913; font-size:13px; line-height:1.5; }
+  .field { min-width:0; }
+  .row-block .grid:first-of-type { margin-top:24px; }
+  #toggleSource { float:right; padding:6px 10px; margin:0 0 8px 8px; }
+  #specField { margin:16px 0 0; }
   .status-err { color:#b91c1c; }
   .status-ok { color:var(--ok); }
   .status-busy { color:var(--accent2); }
@@ -84,23 +93,25 @@
       <div class="field">
         <label>Attach PDFs (RO/101, IB-306, ISR, priority doc) — optional</label>
         <input type="file" id="pdfs" accept="application/pdf" multiple />
+          <p class="hint">When configured, Ollama Cloud receives page images and text for extraction. Local OCR checks applicant and inventor roles on scanned RO/101 forms and recovers unreadable pages.</p>
         <div class="filelist" id="filelist"></div>
       </div>
     </div>
     <div class="bar">
       <button class="btn-primary" id="btnExtract">Extract data</button>
-      <button class="btn-ghost" id="btnManual">Fill manually</button>
       <button class="btn-ghost" id="btnRo101">Download RO/101 PDF</button>
-      <span id="status"></span>
+      <span id="status" role="status"></span>
     </div>
     <p class="hint" style="margin:10px 0 0">Tip: extraction is most reliable with the <strong>WO publication number</strong> (e.g. <code>WO2024116111</code>). The RO/101 download reads the live PatentScope page.</p>
   </section>
 
   <!-- STEP 2 -->
-  <form id="reviewForm" class="hidden">
+  <form id="reviewForm">
     <section class="card">
+      <button id="toggleSource" type="button" class="btn-ghost hidden" aria-controls="sourceViewer" aria-expanded="false">Show source PDF</button>
       <h2>2 · Review &amp; edit</h2>
       <p class="hint">Verify every value against the bibliographic record before generating. Addresses are auto-formatted with a comma before the country name.</p>
+      <p id="inferenceSummary" class="hidden" role="status"></p>
 
       <div class="field">
         <label>Title of the invention</label>
@@ -176,9 +187,15 @@
         <legend>Forms to generate</legend>
         <div class="bar" id="formPicker">
           <label class="chk"><input type="checkbox" class="form-chk" value="1" checked /> Form 1 — Application for grant</label>
-          <label class="chk"><input type="checkbox" class="form-chk" value="2" checked /> Form 2 — Specification cover</label>
+          <label class="chk"><input type="checkbox" class="form-chk" id="form2" value="2" checked /> Form 2 — Complete specification</label>
           <label class="chk"><input type="checkbox" class="form-chk" value="3" checked /> Form 3 — Statement &amp; undertaking (S.8)</label>
           <label class="chk"><input type="checkbox" class="form-chk" value="5" checked /> Form 5 — Declaration of inventorship</label>
+        </div>
+        <div id="specField" class="field">
+          <label for="specification">Complete specification for Form 2 (.docx, optional)</label>
+          <input type="file" id="specification" accept=".docx" />
+          <button type="button" id="clearSpec" class="btn-ghost hidden">Remove file</button>
+          <p class="hint">Upload the body without a cover. Use Word’s Title and Heading styles to keep headings out of paragraph numbering. The body starts on a new page in black 12 pt Times New Roman on A4 with 1.5 line spacing. The app replaces headers and footers and renumbers prose from [0001]. Check cross-references before filing. Without a file, you get the cover only.</p>
         </div>
         <p class="hint" style="margin:10px 0 0">Selecting more than one downloads a single .zip; one form downloads a .docx.</p>
       </fieldset>
@@ -191,6 +208,7 @@
     </section>
 
     <aside class="card source-viewer hidden" id="sourceViewer" aria-label="Uploaded source PDF preview">
+      <button type="button" class="btn-ghost" id="hideSource" style="float:right">Hide PDF</button>
       <h2>Source PDF check</h2>
       <p class="hint">Review the uploaded RO/101 or other source alongside the extracted fields. The preview does not depend on PatentScope.</p>
       <div class="field">
@@ -205,6 +223,6 @@
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="/auth.js"></script>
-<script src="/app.js"></script>
+<script type="module" src="/app.js"></script>
 </body>
 </html>

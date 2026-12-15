@@ -189,10 +189,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(content)
             else:
                 self.send_error(404)
+        except ValueError as e:
+            self._json(400, {"error": str(e)})
         except Exception as e:  # noqa: BLE001
             self._json(500, {"error": str(e)})
 
 
 if __name__ == "__main__":
     print(f"Serving http://localhost:{PORT}  (Ctrl+C to stop)")
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    ThreadingHTTPServer((os.environ.get("BIND_HOST", "0.0.0.0"), PORT), Handler).serve_forever()

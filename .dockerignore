@@ -7,4 +7,6 @@ __pycache__/
 node_modules/
 .vercel/
 *.log
+tmp/
+.tessdata/
 _*.txt

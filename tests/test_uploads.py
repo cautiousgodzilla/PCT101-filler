@@ -1,0 +1,279 @@
+"""Run with python -m unittest discover -s tests. No external API calls."""
+import base64
+from io import BytesIO
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from docx import Document
+from docx.shared import Cm, Pt, RGBColor
+from PIL import Image
+
+from api import _extract
+from api._forms import build_zip, fill_form
+from api._ro101 import parse_request
+
+
+class UploadTests(unittest.TestCase):
+    def test_inference_provenance_follows_values(self):
+        derived = {
+            "priority_details": {"applicant_name": "Example", "_inferred": {"applicant_name": "Assignee"}},
+            "applicants": [{"name": "Example", "_inferred": {"name": "Listed assignee"}}],
+            "category_of_applicant": "Natural Person",
+            "_inferred": {"category_of_applicant": "Name"},
+        }
+        explicit = {
+            "priority_details": {"applicant_name": "Original filer"},
+            "applicants": [{"name": "EXAMPLE", "nationality": "CA"}],
+            "category_of_applicant": "Startup",
+        }
+        for sources in [(derived, explicit), (explicit, derived)]:
+            merged = _extract._merge(*sources)
+            self.assertEqual(merged["category_of_applicant"], "Startup")
+            self.assertEqual(merged["priority_details"]["applicant_name"], "Original filer")
+            self.assertEqual(merged["applicants"][0]["name"], "EXAMPLE")
+            for item in (merged, merged["priority_details"], merged["applicants"][0]):
+                self.assertNotIn("_inferred", item)
+
+    def test_request(self):
+        data = parse_request(["""PCT REQUEST
+0-1 International Application No. PCT/GB2024/000001
+0-2 International Filing Date 1 May 2024 (01.05.2024)
+Title of Invention WATER SENSOR
+II Applicant
+II-1 This person is Applicant only
+II-4 Name Example Limited
+II-5 Address 123 Road,
+London
+United Kingdom
+II-6 State of nationality GB
+II-7 State of residence GB
+III-1 Applicant and/or inventor
+III-1-1 This person is Inventor only
+III-1-4 Name (LAST, First) EXAMPLE, Alex
+III-1-5 Address One Road
+United Kingdom
+IV-1 Agent or common representative
+IV-1-1 Name Do not import
+IX Check list Number of sheets
+IX-2 Description 15
+IX-3 Claims 3
+"""])
+        self.assertEqual(data["applicants"][0]["nationality"], "GB")
+        self.assertEqual(data["inventors"][0]["name"], "Alex EXAMPLE")
+        self.assertEqual(data["inventors"][0]["address"], "One Road, United Kingdom")
+        self.assertFalse(data["inventors"][0]["nationality"])
+        self.assertEqual(data["claims_pages_listed"], 3)
+        self.assertTrue(data["is_ro101"])
+        self.assertIn("category_of_applicant", data["_inferred"])
+
+    @patch.object(_extract, "_api_key", return_value="test")
+    @patch.object(_extract, "_ollama_extract", side_effect=TimeoutError())
+    def test_timeout(self, model, key):
+        result = _extract.extract_patent_data(biblio_text="Unusable source")
+        self.assertEqual(result["_meta"]["status"], "empty")
+        self.assertFalse(result["_meta"]["ollama"])
+
+    @staticmethod
+    def _pages(*texts):
+        import pymupdf
+        with pymupdf.open() as pdf:
+            for text in texts:
+                page = pdf.new_page()
+                if text:
+                    page.insert_text((60, 80), text)
+            return [("application/pdf", pdf.tobytes(), "sample.pdf")]
+
+    @patch.object(_extract, "_api_key", return_value="test")
+    @patch("api._ro101.ocr_page")
+    @patch.object(_extract, "_ollama_extract")
+    def test_per_page_vision(self, model, ocr, key):
+        model.side_effect = [
+            {"title_of_invention": "Sensor", "inventors": [{"name": "Alex Wu", "address": "London"}]},
+            TimeoutError(),
+            {"inventors": [{"name": "WU, Alex", "address": "London", "nationality": "GB"},
+                           {"name": "Lee", "address": "Rome"}]},
+            {"page_has_fields": False},
+        ]
+        ocr.return_value = "PCT REQUEST\nTitle of Invention OTHER\nII Applicant\nIX Check list Number of sheets\nIX-2 Description 17"
+        result = _extract.extract_patent_data(pdfs=self._pages("Support text", "", "", ""))
+        self.assertEqual(model.call_count, 4)
+        self.assertEqual([len(c.kwargs["pdf_images"]) for c in model.call_args_list], [1]*4)
+        self.assertEqual(model.call_args_list[0].kwargs["pdf_text"], "Support text")
+        self.assertFalse(model.call_args_list[1].kwargs["pdf_text"])
+        self.assertEqual(ocr.call_count, 4)  # scanned roles are checked even on successful pages
+        self.assertEqual(result["title_of_invention"], "Sensor")
+        self.assertEqual(result["description_pages"], 17)
+        self.assertEqual(len(result["inventors"]), 2)
+        self.assertEqual(result["inventors"][0]["nationality"], "GB")
+        self.assertEqual(result["_meta"]["status"], "partial")
+        self.assertEqual(result["_meta"]["documents"][0]["pages"][1]["vision"], "timeout")
+        self.assertTrue(result["_meta"]["ollama"])
+
+    @patch.object(_extract, "_api_key", return_value=None)
+    def test_bad_pdf(self, key):
+        result = _extract.extract_patent_data(pdfs=[("application/pdf", b"")])
+        self.assertEqual(result["_meta"]["status"], "empty")
+
+    @patch.object(_extract, "_api_key", return_value="test")
+    @patch("api._ro101.ocr_page")
+    @patch.object(_extract, "_ollama_extract")
+    def test_roles_checked_before_merging(self, model, ocr, key):
+        dual = "PCT REQUEST\nThis person is Applicant and inventor\nName Chris Wu\nAddress Cambridge"
+        partial = ("PCT REQUEST\nThis person is Inventor only\nName Lee\nAddress London\n"
+                   "This person is unreadable\nName Kim\nAddress London")
+        ocr.side_effect = [dual, partial]
+        model.side_effect = [
+            {"applicants": [{"name": "Chris Wu", "address": "Cambridge, UK"}]},
+            {"applicants": [{"name": "Lee", "address": "London"}, {"name": "Kim", "address": "London"}]},
+        ]
+        data = _extract.extract_patent_data(pdfs=self._pages("", ""))
+        self.assertEqual([a["name"] for a in data["applicants"]], ["Chris Wu", "Kim"])
+        self.assertEqual([a["name"] for a in data["inventors"]], ["Chris Wu", "Lee"])
+        self.assertEqual(data["applicants"][0]["address"], "Cambridge, UK")
+        self.assertTrue(any("unclear" in s for s in data["_meta"]["notes"]))
+
+    @patch.object(_extract, "_api_key", return_value="test")
+    @patch("api._ro101.ocr_page")
+    @patch.object(_extract, "_ollama_extract")
+    def test_continuation_inventors_are_not_extra_applicants(self, model, ocr, key):
+        def person(name):
+            return dict(name=name, address="Address returned by vision")
+        # Simulate vision double-listing all three inventors on the continuation sheet.
+        extra = [person(n) for n in ("Alex Lane", "Sam Chen", "Robin Reed")]
+        ocr.side_effect = [
+            "PCT REQUEST\nII Applicant\nThis person is Applicant only\nName Example Limited\n"
+            "State of nationality IN\nApplicant and/or inventor\nThis person is Inventor only\n"
+            "Name (LAST, First) Wu, Chris",
+            "PCT REQUEST\n" + "\n".join("Applicant and/or inventor\nThis person is Inventor only\nName "
+                                       + p["name"] for p in extra),
+            "PCT REQUEST\nCheck list Number of sheets\nDescription 18",
+            "PCT REQUEST\nSignature of applicant, agent or representative\nName Signature only",
+        ]
+        model.side_effect = [
+            {"applicants": [person("Example Ltd")], "inventors": [person("Wu, Chris")]},
+            {"applicants": extra, "inventors": extra},
+            {"page_has_fields": False},
+            {"applicants": [person("Signature only")]},
+        ]
+        data = _extract.extract_patent_data(pdfs=self._pages("", "", "", ""))
+        self.assertEqual(model.call_count, 4)
+        self.assertEqual([a["name"] for a in data["applicants"]], ["Example Limited"])
+        self.assertEqual(data["applicants"][0]["nationality"], "IN")
+        self.assertEqual([i["name"] for i in data["inventors"]],
+                         ["Chris Wu"] + [p["name"] for p in extra])
+        self.assertTrue(data["_meta"]["documents"][0]["pages"][1]["role_correction"])
+        self.assertTrue(data["_meta"]["documents"][0]["pages"][3]["role_correction"])
+
+    @patch.object(_extract, "_api_key", return_value="test")
+    @patch("api._ro101.ocr_page")
+    @patch.object(_extract, "_ollama_extract")
+    def test_selectable_text_survives_vision_failure(self, model, ocr, key):
+        model.side_effect = [TimeoutError(), {"title_of_invention": "Sensor"}]
+        result = _extract.extract_patent_data(pdfs=self._pages("Selectable text\n" * 10))
+        self.assertEqual(model.call_count, 2)
+        self.assertNotIn("pdf_images", model.call_args.kwargs)
+        self.assertIn("Selectable text", model.call_args.kwargs["pdf_text"])
+        self.assertEqual(result["title_of_invention"], "Sensor")
+        ocr.assert_not_called()
+
+    @patch.object(_extract, "_api_key", return_value="test")
+    @patch("api._ro101.ocr_page")
+    @patch.object(_extract, "_ollama_extract")
+    def test_ocr_fills_missing_address_only(self, model, ocr, key):
+        model.return_value = {"applicants": [{"name": "Example Limited", "nationality": "GB"}]}
+        ocr.return_value = ("PCT REQUEST\nII-1 This person is Applicant only\n"
+                            "II-4 Name Example Limited\nII-5 Address Example Street\n"
+                            "II-6 State of nationality CA")
+        result = _extract.extract_patent_data(pdfs=self._pages(""))
+        ocr.assert_called_once()
+        self.assertEqual(result["applicants"][0]["address"], "Example Street")
+        self.assertEqual(result["applicants"][0]["nationality"], "GB")
+
+    def test_specification_format(self):
+        doc = Document()
+        doc.add_paragraph("A sensor")
+        doc.add_paragraph("Technical field")
+        p = doc.add_paragraph("[00")
+        p.add_run("18] A probe.").font.color.rgb = RGBColor(0, 0, 255)
+        doc.add_heading("Calibration routine", 2)
+        doc.add_paragraph("The probe measures pH.")
+        doc.add_paragraph("We claim:")
+        doc.add_paragraph("1. A probe.")
+        doc.add_paragraph("Abstract")
+        doc.add_paragraph("A pH sensor.")
+        src = BytesIO()
+        doc.save(src)
+        data = dict(title_of_invention="A sensor", specification=base64.b64encode(src.getvalue()).decode())
+        result = Document(BytesIO(fill_form("2", data)))
+        self.assertIn("A SENSOR", result.tables[0]._tbl.xml)
+        paragraphs = result.paragraphs
+        self.assertEqual([p.text for p in paragraphs], [
+            "A sensor", "Technical field", "[0001] A probe.", "Calibration routine",
+            "[0002] The probe measures pH.", "We claim:", "1. A probe.", "Abstract",
+            "[0003] A pH sensor.",
+        ])
+        for i in (0, 1, 3, 5, 7, 8):
+            for run in paragraphs[i].runs:
+                self.assertTrue(run.bold)
+                if i in (0, 7, 8):
+                    self.assertTrue(run.font.all_caps)
+        for p in paragraphs:
+            for run in p.runs:
+                self.assertEqual(str(run.font.color.rgb), "000000")
+
+    def test_form2(self):
+        doc = Document()
+        p = doc.add_paragraph("Sensor")
+        p.paragraph_format.space_after = Pt(12)
+        p.runs[0].bold = True
+        p.runs[0].font.size = Pt(20)
+        doc.add_table(1, 1).cell(0, 0).text = "Table text"
+        img = BytesIO()
+        Image.new("RGB", (25, 25), "blue").save(img, format="PNG")
+        doc.add_picture(img)
+        doc.add_section()
+        doc.add_paragraph("Claims")
+        doc.add_paragraph("A sensor.", style="List Number")
+        src = BytesIO()
+        doc.save(src)
+        data = dict(specification=base64.b64encode(src.getvalue()).decode(),
+                    applicants=[dict(name="First", address="Address A"), dict(name="Second", address="Address B")])
+        archive = ZipFile(BytesIO(build_zip(["2", "5"], data)))
+        for raw in [fill_form("2", data), archive.read("Form_2.docx")]:
+            result = Document(BytesIO(raw))
+            self.assertEqual(len(result.inline_shapes), 1)
+            self.assertIn("Address B", result.tables[0]._tbl.xml)
+            self.assertEqual(result.tables[1].cell(0, 0).text, "Table text")
+            self.assertEqual(len(result.sections), 2)
+            for section in result.sections:
+                for attr, cm in [("top_margin", 4), ("left_margin", 4), ("right_margin", 3),
+                                 ("bottom_margin", 3), ("page_width", 21), ("page_height", 29.7)]:
+                    self.assertAlmostEqual(getattr(section, attr).cm, cm, places=2)
+                self.assertIn('w:countBy="5"', section._sectPr.xml)
+            para = result.paragraphs[0]
+            self.assertTrue(para.paragraph_format.page_break_before)
+            self.assertEqual(para.runs[0].font.name, "Times New Roman")
+            self.assertEqual(para.runs[0].font.size, Pt(12))
+            self.assertTrue(para.runs[0].bold)
+            self.assertEqual(para.paragraph_format.space_after, Pt(0))
+            self.assertEqual(para.paragraph_format.line_spacing, 1.5)
+        self.assertNotIn("Sensor", Document(BytesIO(archive.read("Form_5.docx"))).element.xml)
+        self.assertEqual(len(Document(BytesIO(fill_form("2", {}))).tables), 1)
+        with self.assertRaises(ValueError):
+            fill_form("2", {"specification": "invalid"})
+
+    @unittest.skipUnless(Path("../file.pdf").exists(), "Optional local RO/101 scan unavailable")
+    @patch.object(_extract, "_api_key", return_value=None)
+    @patch.object(_extract, "_ollama_extract", side_effect=AssertionError("Unexpected cloud call"))
+    def test_local_scan(self, model, key):
+        data = _extract.extract_patent_data(pdfs=[("application/pdf", Path("../file.pdf").read_bytes())])
+        model.assert_not_called()
+        self.assertEqual(data["_meta"]["documents"][0]["ocr_pages"], 4)
+        self.assertEqual(len(data["applicants"]), 1)
+        self.assertEqual(len(data["inventors"]), 4)
+        self.assertTrue(all(p["address"] for p in data["inventors"]))
+        self.assertEqual(data["applicants"][0]["nationality"], "IN")
+        self.assertEqual(data["priority_details"]["filing_date"], "30/11/2022")
+        self.assertEqual(data["description_pages"], 18)
