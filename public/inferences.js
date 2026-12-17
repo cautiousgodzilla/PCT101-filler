@@ -34,6 +34,10 @@ export const ReviewInferences = (() => {
     return byName.get(key) || (Object.hasOwn(aliases, key) && aliases[key]) || (key.length === 2 ? key.toUpperCase() : value);
   }
 
+  function validPCT(value) {
+    return !String(value || "").trim() || /PCT/i.test(String(value));
+  }
+
   function samePeople(applicants, inventors) {
     const names = people => people.map(p => (p.name || "").toLowerCase()
       .replace(/[.,]/g, " ").trim().split(/\s+/).sort().join(" ")).sort();
@@ -77,5 +81,5 @@ export const ReviewInferences = (() => {
     }
     return result;
   }
-  return { annotation, suggest, samePeople, addressCountry, countryCode, priority };
+  return { validPCT, annotation, suggest, samePeople, addressCountry, countryCode, priority };
 })();

@@ -303,7 +303,7 @@ class SignatureTests(unittest.TestCase):
                         self.assertEqual(bare.element.body[0].tag, bare.tables[0]._tbl.tag)
                         self.assertEqual(bare.styles["Normal"].font.size, signed.styles["Normal"].font.size)
                         self.assertAlmostEqual(bare.sections[0].left_margin.cm, 4, places=2)
-                        self.assertIn("Sample Agent (INPA-9999)", "\n".join(p.text for p in unsigned.paragraphs))
+                        self.assertIn("Sample Agent\nRegd. Patent Agent [IN/PA-9999]", "\n".join(p.text for p in unsigned.paragraphs))
                         self.assertFalse(any("image" in r.reltype for r in unsigned.part.rels.values()))
                         paragraphs = signed.paragraphs
                         index = next(i for i, p in enumerate(paragraphs) if "A test sensor" in p.text)
@@ -327,13 +327,17 @@ class SignatureTests(unittest.TestCase):
                     t = "".join(p.xpath(".//w:t/text()")).strip()
                     if t in ("Sample Agent", "(INPA-9999)", "Test Firm", "Signature") or t.lower().startswith(
                             ("agent for the applicant", "(digitally signed")):
-                        self.assertEqual(p.xpath("./w:pPr/w:jc/@w:val"), ["left"])
+                        in_cell = bool(p.xpath("ancestor::w:tc"))
+                        self.assertEqual(p.xpath("./w:pPr/w:jc/@w:val"), ["left" if in_cell else "right"])
                     if t.lower().startswith("(digitally signed"):
                         following = p.getnext()
                         if signed:
                             self.assertTrue(following.xpath(".//w:drawing"))
                             following = following.getnext()
-                        self.assertEqual("".join(following.xpath(".//w:t/text()")), "Signature")
+                        if p.xpath("ancestor::w:tc"):
+                            self.assertEqual("".join(following.xpath(".//w:t/text()")), "Signature")
+                        else:
+                            self.assertTrue(following is None or "".join(following.xpath(".//w:t/text()")) != "Signature")
                 self.assertEqual(len(doc.inline_shapes), 2 if signed else 0)
 
     def test_request_cannot_supply_a_signature_image_or_override_the_signer(self):
@@ -408,7 +412,11 @@ class BenchmarkFormatTests(unittest.TestCase):
                       "Sample IP Firm", "2 Example Road.", "06th day of July, 2026"):
             runs = [r for r in doc.element.xpath(".//w:r") if r.xpath("./w:t/text()") == [value]]
             self.assertTrue(runs, value)
-            self.assertTrue(all(Run(r, doc).bold for r in runs), value)
+            if value == "Alpha Test AB":
+                self.assertFalse(Run(runs[0], doc).bold)
+                self.assertTrue(Run(runs[1], doc).bold)
+            else:
+                self.assertTrue(all(Run(r, doc).bold for r in runs), value)
         self.assertNotIn("202617123456", "".join(doc.element.xpath(".//w:t/text()")))
 
     def test_form5_application_number_and_filing_date_are_bold(self):
@@ -423,10 +431,52 @@ class BenchmarkFormatTests(unittest.TestCase):
             run = next(r for r in doc.element.xpath(".//w:r") if r.xpath("./w:t/text()") == [value])
             self.assertFalse(Run(run, doc).bold, value)
 
+    def test_pct_validation_prevents_priority_numbers_and_recovers_valid_values(self):
+        from api import _extract
+        for value in ("EP2025069885", "WO2024116111", "2430369-5"):
+            with self.assertRaisesRegex(ValueError, "must include PCT"):
+                fill_form("1", dict(international_application_no=value))
+        for value in ("PCT/EP2025/069885", "IB/PCT/US2024/123456"):
+            self.assertIn(value, document_text("1", dict(international_application_no=value)))
+        result = _extract._merge(dict(international_application_no="2430369-5"),
+                                 dict(international_application_no="PCT/EP2025/069885"))
+        self.assertEqual(result["international_application_no"], "PCT/EP2025/069885")
+
+    def test_specification_keeps_its_own_title_and_right_aligned_signing_block(self):
+        from docx.text.run import Run
+        src = Document()
+        for text in ("FIELD OF THE INVENTION", "Source body.", "CLAIMS", "1. A sensor.",
+                     "ORIGINAL SOURCE TITLE", "", "ABSTRACT", "Abstract content."):
+            src.add_paragraph(text)
+        buf = BytesIO()
+        src.save(buf)
+        firm = dict(agent_name="TEST AGENT", agent_inpa="9999", signing_agent_signature=SignatureTests.signature())
+        data = dict(title_of_invention="DIFFERENT COVER TITLE", applicants=[dict(name="Example AB")],
+                    signing_date="28/10/2026", include_signature=True,
+                    specification=base64.b64encode(buf.getvalue()).decode())
+        with patch("api._forms._resolve_firm",return_value=firm):
+            doc=Document(BytesIO(fill_form("2",data)))
+        texts=[p.text for p in doc.paragraphs]
+        self.assertNotIn("DIFFERENT COVER TITLE", texts)
+        self.assertEqual(next(t for t in texts if t.strip()), "FIELD OF THE INVENTION")
+        signature=doc.paragraphs[texts.index("1. A sensor.")+1]
+        self.assertEqual(signature.alignment,2)
+        for text in ("FOR EXAMPLE AB", "Test Agent", "Regd. Patent Agent [IN/PA-9999]", "Dated: 28th October, 2026"):
+            self.assertIn(text,signature.text)
+        self.assertNotIn("ORIGINAL SOURCE TITLE",signature.text)
+        self.assertEqual(texts[texts.index("ABSTRACT"):],["ABSTRACT","","ORIGINAL SOURCE TITLE","","","Abstract content."])
+        claims=doc.paragraphs[texts.index("We Claim:")]
+        self.assertTrue(claims.runs[0].bold)
+        self.assertFalse(claims.runs[0].underline)
+
     def test_compact_international_number(self):
         from api._ro101 import parse_request
         result = parse_request(["PCT REQUEST\nInternational Application No. EP2025069885\nFiling Date (11.07.2025)"])
-        self.assertEqual(result["international_application_no"], "PCT/EP2025/069885")
+        self.assertEqual(result["international_application_no"], "EP2025069885")
+        from api import _extract
+        checked = _extract._post_process(result)
+        self.assertIn("international_application_no", checked["_invalid_fields"])
+        self.assertRaisesRegex(ValueError, "must include PCT", fill_form, "1", checked)
         self.assertEqual(result["international_filing_date"], "11/07/2025")
 
     def test_form2_claims_and_abstract_title_order(self):
@@ -446,11 +496,11 @@ class BenchmarkFormatTests(unittest.TestCase):
         self.assertEqual(len(doc.inline_shapes), 1)
         texts = [p.text for p in doc.paragraphs]
         self.assertIn("No number.", texts)
-        self.assertEqual(texts[-3:], ["ABSTRACT", "Sensor", "A pH sensor."])
+        self.assertEqual(texts[-6:], ["ABSTRACT", "", "Sensor", "", "", "A pH sensor."])
         self.assertEqual(texts[texts.index("1. A sensor.") + 1], "")
         signer = doc.paragraphs[texts.index("2. The sensor of claim 1.") + 1]
-        self.assertIn("INPA-9999", signer.text)
-        self.assertTrue(next(r for r in signer.runs if "Agent for the Applicant" in r.text).bold)
+        self.assertIn("Regd. Patent Agent [IN/PA-9999]", signer.text)
+        self.assertTrue(next(r for r in signer.runs if "Regd. Patent Agent" in r.text).bold)
 
     def test_form2_preamble_abstract_spacing_and_applicant(self):
         src = Document()
@@ -472,7 +522,7 @@ class BenchmarkFormatTests(unittest.TestCase):
             self.assertTrue(preamble[2].text.startswith("The following specification"))
             self.assertEqual(rows[0].cells[0].paragraphs[0].text, "FORM 2")
             if attached:
-                self.assertEqual([p.text for p in doc.paragraphs[-3:]], ["ABSTRACT", "Sensor", "A pH sensor."])
+                self.assertEqual([p.text for p in doc.paragraphs[-6:]], ["ABSTRACT", "", "Sensor", "", "", "A pH sensor."])
                 for p in doc.paragraphs:
                     self.assertEqual(p.paragraph_format.space_before, 0)
                     self.assertEqual(p.paragraph_format.space_after, 0)

@@ -95,11 +95,19 @@ import { ReviewInferences } from "./inferences.js";
     })).filter((p) => p.name || p.address);
   }
 
+  function validatePCT() {
+    const input = $("international_application_no");
+    input.setCustomValidity(ReviewInferences.validPCT(input.value) ? "" :
+      "The PCT application number may have been incorrectly identified because it does not include PCT. Check the international application number for Form 1 Section 9 against the source.");
+  }
+  $("international_application_no").addEventListener("input", validatePCT);
+
   function fillForm(d) {
     d = d || {};
     hasRequest = Boolean(d._meta?.ro101 || d.is_ro101);
     $("title_of_invention").value = d.title_of_invention || "";
     $("international_application_no").value = d.international_application_no || "";
+    validatePCT();
     $("international_filing_date").value = d.international_filing_date || "";
     for (const key of ["international_publication_no", "publication_date", "india_publication_date", "claims_count", "drawings_count"]) {
       $(key).value = d[key] ?? "";

@@ -72,10 +72,10 @@ def parse_request(pages):
         if not re.search(r"\bPCT(?: REQUEST|/RO/101)\b", text, re.I):
             continue
         out["is_ro101"] = True
-        number = _get(r"International Application No\.?\s+((?:PCT/)?[A-Z]{2}\d{4}/?\d{6})\b", text)
+        number = _get(r"International Application No\.?[ \t]+([A-Z0-9][A-Z0-9/ .-]{4,70})$", text)
         if number:
-            compact = number.upper().removeprefix("PCT/").replace("/", "")
-            out["international_application_no"] = f"PCT/{compact[:6]}/{compact[6:]}"
+            # Preserve the labelled value. Never invent a missing PCT prefix.
+            out["international_application_no"] = number
             out["international_filing_date"] = _date(text.split(number, 1)[1][:120])
         title = _get(r"Title of Invention\s+([\s\S]{1,800}?)\n.{0,10}Applicant$", text)
         if title:

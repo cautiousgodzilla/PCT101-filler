@@ -103,6 +103,25 @@ def _trim_abstract_gap(anchor, doc):
     return following
 
 
+def _source_title(doc, cover_title):
+    """Use a title already in the specification; never insert the cover title."""
+    for i, p in enumerate(doc.paragraphs):
+        if _label(p) in _ABSTRACT:
+            for direction in (-1, 1):
+                j = i + direction
+                while 0 <= j < len(doc.paragraphs) and not doc.paragraphs[j].text.strip():
+                    j += direction
+                if 0 <= j < len(doc.paragraphs):
+                    candidate = doc.paragraphs[j]
+                    text = candidate.text.strip()
+                    if (text and len(text) < 200 and _label(candidate) not in _DESCRIPTION | _CLAIMS
+                            and (candidate.style.name.lower() == "title"
+                                 or (text.isupper() and not re.match(r"^\[?\d", text))
+                                 or _label(candidate) == " ".join(cover_title.upper().split()).rstrip(":"))):
+                        return _label(candidate)
+    return " ".join(cover_title.upper().split()).rstrip(":")
+
+
 def _prepare_sections(doc, title):
     """Leave source description and claim numbers intact. Separate only top-level claims."""
     # Some specifications begin their abstract section with the title above the label.
@@ -148,10 +167,15 @@ def _prepare_sections(doc, title):
             p.paragraph_format.page_break_before = needs_break
             following = _trim_abstract_gap(p._p, doc)
             if title:
-                if following is None or following.tag != qn("w:p") or _label(Paragraph(following, doc)) != title:
-                    following = doc.add_paragraph(title)._p
-                    p._p.addnext(following)
-                _trim_abstract_gap(following, doc)
+                if following is not None and following.tag == qn("w:p") and _label(Paragraph(following, doc)) == title:
+                    # One blank line between ABSTRACT and its existing title.
+                    p._p.addnext(OxmlElement("w:p"))
+                    _trim_abstract_gap(following, doc)
+                    # Two empty paragraphs after the existing abstract title.
+                    for _ in range(2):
+                        spacer = OxmlElement("w:p")
+                        following.addnext(spacer)
+                        following = spacer
         elif label in _DESCRIPTION or label == "DRAWINGS":
             claims = abstract = False
         elif claims:
@@ -182,12 +206,8 @@ def _prepare_sections(doc, title):
 
 
 def _format_body(doc, title):
-    title = " ".join(title.upper().split()).rstrip(":")
+    title = _source_title(doc, title)
     _prepare_sections(doc, title)
-    if title and doc.paragraphs:
-        first = next((p for p in doc.paragraphs if _label(p)), None)
-        if first is not None and _label(first) in _DESCRIPTION:
-            first.insert_paragraph_before(title)
     in_abstract = False
     for el in doc.element.body.iter(qn("w:p")):
         para = Paragraph(el, doc)
@@ -218,7 +238,7 @@ def _format_body(doc, title):
                     if is_title or in_abstract or label in _CLAIMS:
                         font.small_caps = False
                         font.all_caps = is_title or label in _ABSTRACT
-                        font.underline = label in _ABSTRACT | _CLAIMS
+                        font.underline = label in _ABSTRACT
         for name in ("beforeLines", "afterLines", "beforeAutospacing", "afterAutospacing"):
             props.spacing.attrib.pop(qn("w:" + name), None)
         for suppress in props.xpath("./w:suppressLineNumbers"):
@@ -311,19 +331,27 @@ def _sign_claims(doc, firm):
         if not signature:
             return
         raise ValueError("Add a Claims or We Claim heading and at least one claim to place the signature in Form 2.")
-    reg = firm.get("agent_inpa", "")
+    reg = re.sub(r"^INPA-", "IN/PA-", firm.get("agent_inpa", ""), flags=re.I)
     last_claim.paragraph_format.keep_with_next = True
     paragraph = doc.add_paragraph()
     last_claim._p.addnext(paragraph._p)
     paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     paragraph.paragraph_format.space_before = paragraph.paragraph_format.space_after = Pt(0)
     paragraph.paragraph_format.line_spacing = 1.5
+    paragraph.paragraph_format.first_line_indent = paragraph.paragraph_format.left_indent = paragraph.paragraph_format.right_indent = Pt(0)
     paragraph.paragraph_format.keep_together = True
+    applicant = firm.get("applicant_name")
+    if applicant:
+        paragraph.add_run("FOR " + applicant.upper() + "\n").bold = True
     if signature:
         add_signature_image(paragraph, signature)
         paragraph.add_run().add_break()
-    registration = f" ({reg})" if reg else ""
-    details = paragraph.add_run(f"{firm['agent_name']}{registration}\nAgent for the Applicant")
+    name = firm["agent_name"]
+    name = name.title() if name.isupper() else name
+    details = paragraph.add_run(f"{name}\nRegd. Patent Agent [{reg}]")
+    if firm.get("signing_date"):
+        details.add_break()
+        details.add_text("Dated: " + firm["signing_date"])
     details.bold = details.font.cs_bold = True
     for run in paragraph.runs:
         _font(run._r)

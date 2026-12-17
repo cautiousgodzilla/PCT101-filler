@@ -1004,14 +1004,20 @@ def _fill_form3_xml(document, data: dict, firm: dict):
     # Keep the two agent blocks compact and align them with the cell edge.
     for element in document.element.iter(_W_P):
         text = _para_text(element).strip()
+        in_cell = bool(element.xpath("ancestor::w:tc"))
         if text.startswith("Signature"):
+            if not in_cell:
+                element.getparent().remove(element)
+                continue
             _collapse_paragraph(element, "Signature")
         if (text in ("{agent_name}", "({agent_inpa})", "{firm_name}") or
-                text.lower().startswith(("agent for the applicant", "(digitally signed", "signature"))):
+                text.lower().startswith(("agent for the applicant", "(digitally signed", "signature"))
+                or element.xpath(".//w:drawing")):
             para = Paragraph(element, document)
-            para.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            para.alignment = WD_ALIGN_PARAGRAPH.LEFT if in_cell else WD_ALIGN_PARAGRAPH.RIGHT
             fmt = para.paragraph_format
-            fmt.first_line_indent = fmt.left_indent = fmt.right_indent = Pt(0)
+            fmt.first_line_indent = fmt.right_indent = Pt(0)
+            fmt.left_indent = Cm(0.2) if in_cell else Pt(0)
             fmt.space_before = fmt.space_after = Pt(0)
             fmt.line_spacing = 1.0
             if text in ("{agent_name}", "({agent_inpa})", "{firm_name}"):
@@ -1024,7 +1030,7 @@ def _fill_form3_xml(document, data: dict, firm: dict):
                     break
                 following.getparent().remove(following)
                 following = p.getnext()
-            if following is None or following.tag != _W_P:
+            if p.xpath("ancestor::w:tc") and (following is None or following.tag != _W_P):
                 label = OxmlElement("w:p")
                 p.addnext(label)
                 _collapse_paragraph(label, "Signature")
@@ -1369,6 +1375,9 @@ def fill_form(form_id: str, data: dict, user_email: str = "") -> bytes:
         raise ValueError(f"Unknown form id: {form_id!r}")
 
     data = dict(data)
+    pct = str(data.get("international_application_no") or "").strip()
+    if pct and "PCT" not in pct.upper():
+        raise ValueError("The international application number must include PCT and may have been incorrectly identified. Check the PCT application number for Form 1 Section 9 against the source.")
     for people in ("applicants", "inventors"):
         data[people] = [dict(person, nationality=country_code(person.get("nationality")),
                              country_of_residence=country_code(person.get("country_of_residence")))
@@ -1398,13 +1407,14 @@ def fill_form(form_id: str, data: dict, user_email: str = "") -> bytes:
                        firm_address=normalize_address(mapping.get("firm_address")),
                        agent_inpa=_form3_agent_registration(mapping.get("agent_inpa")))
         for p in document.element.iter(_W_P):
-            for token in ("{person_name}", "{applicant_name}", "{application_number}",
+            for token in ("{applicant_name}", "{application_number}",
                           "{filing_date_ddmmyyyy}", "{title_of_invention}", "{date_long}",
                           "{firm_name}", "{firm_address}"):
                 if token in _para_text(p):
                     _merge_runs(p)
                     _style_value(p, token, document, bold=True)
         name = next(p for p in document.element.iter(_W_P) if "{person_name}" in _para_text(p))
+        _style_value(name, "{person_name}", document, bold=False)
         _clone_paragraph_block([name, name.getnext(), name.getnext().getnext()], [
             dict(person_name=a.get("name", ""), person_country=a.get("nationality", ""),
                  person_address=normalize_address(a.get("address"))) for a in data["applicants"] or [{}]
@@ -1460,7 +1470,9 @@ def fill_form(form_id: str, data: dict, user_email: str = "") -> bytes:
         if mapping["agent_name"] and mapping["agent_name"] != _PLACEHOLDER_FIRM["agent_name"]:
             signing_firm = {"agent_name": mapping["agent_name"],
                             "agent_inpa": _form3_agent_registration(mapping["agent_inpa"]),
-                            "signing_agent_signature": signature}
+                            "signing_agent_signature": signature,
+                            "applicant_name": mapping["applicant_name"],
+                            "signing_date": _date_formats(data.get("signing_date") or data.get("date") or data.get("filing_date"))["date_ord"]}
         document = append_specification(document, data["specification"], mapping["title_of_invention"], signing_firm)
     else:
         format_standalone_cover(document)

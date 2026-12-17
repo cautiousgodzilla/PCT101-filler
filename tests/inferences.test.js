@@ -63,3 +63,10 @@ test("translations display their original text without claiming the source is ab
   assert.equal(both.label, "Translated and inferred. ");
   assert.ok(both.message.includes("Copied priority title"));
 });
+
+test("PCT identifiers require PCT and preserve other prefixed codes", () => {
+  for (const number of ["", "PCT/EP2025/069885", "pct/cn2024/105525", "IB/PCT/US2024/123456"])
+    assert.equal(ReviewInferences.validPCT(number), true);
+  for (const number of ["EP2025069885", "WO2024116111", "2430369-5"])
+    assert.equal(ReviewInferences.validPCT(number), false);
+});

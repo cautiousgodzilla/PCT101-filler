@@ -245,18 +245,18 @@ IX-3 Claims 3
         self.assertEqual([p.text for p in paragraphs], [
             "A sensor", "Technical field", "[0018] A probe.", "Calibration routine",
             "The probe measures pH.", "We Claim:", "1. A probe.", "ABSTRACT",
-            "A SENSOR", "A pH sensor.",
+            "A pH sensor.",
         ])
-        self.assertTrue(paragraphs[5].runs[0].underline)
+        self.assertFalse(paragraphs[5].runs[0].underline)
         self.assertTrue(paragraphs[7].runs[0].underline)
         self.assertFalse(paragraphs[-1].runs[0].bold)
         self.assertFalse(paragraphs[-1].runs[0].font.all_caps)
         self.assertAlmostEqual(result.sections[-1].header_distance.cm, 1.25, places=2)
         self.assertAlmostEqual(result.sections[-1].footer_distance.cm, 1.25, places=2)
-        for i in (0, 1, 3, 5, 7, 8):
+        for i in (0, 1, 3, 5, 7):
             for run in paragraphs[i].runs:
                 self.assertTrue(run.bold)
-                if i in (0, 7, 8):
+                if i in (0, 7):
                     self.assertTrue(run.font.all_caps)
         for p in paragraphs:
             for run in p.runs:

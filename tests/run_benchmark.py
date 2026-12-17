@@ -41,6 +41,11 @@ d.priority_details=r.priority(d); d.inventors=d.inventors.map(i=>r.suggest(i));
 console.log(JSON.stringify(d));"""
     reviewed = json.loads(subprocess.check_output(
         ['node', '--input-type=module', '-e', js], cwd=ROOT, input=json.dumps(source).encode()))
+    invalid_pct = (reviewed.get("_invalid_fields") or {}).get("international_application_no")
+    if invalid_pct:
+        # Keep the rejected source value in the report, and leave the generated
+        # draft blank for review. Do not manufacture a PCT prefix.
+        reviewed["international_application_no"] = ""
     # A sample image and fictional firm avoid using anyone's saved signature.
     image = Image.new('RGB', (220, 40), 'white')
     ImageDraw.Draw(image).text((10, 12), 'SAMPLE SIGNATURE', fill='black')
@@ -88,16 +93,19 @@ console.log(JSON.stringify(d));"""
                     assert abs(actual - expected) < 0.01
             texts = [p.text.strip() for p in doc.paragraphs]
             assert 'We Claim:' in texts and 'ABSTRACT' in texts
-            assert texts[texts.index('ABSTRACT')+1] == title.upper()
+            assert texts[texts.index('ABSTRACT')+1:texts.index('ABSTRACT')+3] == ["", title.upper()]
             for p in doc.paragraphs:
                 assert p.paragraph_format.space_before == 0 and p.paragraph_format.space_after == 0
                 for run in p.runs:
                     if run.text.strip():
                         assert run.font.name == 'Times New Roman' and run.font.size.pt == 12
-    report = dict(status='passed', files=results, source=source,
+    report = dict(status='generation passed; PCT number requires review' if invalid_pct else 'passed',
+                  rejected_pct_number=invalid_pct, files=results, source=source,
                   review_suggestions=reviewed, visual_word_review_required=True)
     (output / 'benchmark-results.json').write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding='utf8')
-    print(f'Passed. Generated {len(results)} Word documents in {output}')
+    print(f'Generation checks passed. Generated {len(results)} Word documents in {output}')
+    if invalid_pct:
+        print('Extraction review required: source application number is missing PCT. Drafts leave this field blank.')
 
 
 if __name__ == '__main__':

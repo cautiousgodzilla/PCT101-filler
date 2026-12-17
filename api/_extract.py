@@ -112,7 +112,17 @@ Rules — follow precisely:
    from the bibliographic page. Provide the priority application TITLE ONLY when
    the priority application was filed in English (e.g. US, GB, AU, CA, IN, NZ,
    SG). For non-English priority applications leave "title" as "".
-4. PCT number and international filing date come from the bibliographic page.
+4. For FORM 1 SECTION 9, identify the actual INTERNATIONAL (PCT)
+   APPLICATION NUMBER, not the priority application number. The application
+   number itself MUST INCLUDE THE LITERAL CODE "PCT". Additional codes or
+   prefixes are allowed. Seeing PCT in a page heading is not sufficient.
+   Before returning this field, verify that its value includes PCT. If a
+   candidate such as EP2025069885 does not, it may have been incorrectly
+   identified. Re-examine the supplied page/text and select the actual number
+   containing PCT wherever present. Never substitute a priority number,
+   WO publication number or internal reference. Never invent a missing PCT
+   prefix. If the actual number cannot be established from the source, leave
+   it empty for review.
 5. category_of_applicant: Choose exactly one of "Natural Person", "Other than
    Natural Person", "Educational Institution", "Small Entity", "Startup", or
    "Others". Choose "Educational Institution" only when the source identifies
@@ -238,6 +248,9 @@ def extract_patent_data(pct_number: str = "", pdfs: list = None, biblio_text: st
 
     data = _post_process(_merge(_merge(scraped, model_data), pdf_context["request"]))
     missing = []
+    if data.get("_invalid_fields", {}).get("international_application_no"):
+        failed = True
+        notes.append("The PCT application number may have been incorrectly identified because it does not include PCT. Check the international application number for Form 1 Section 9 against the source.")
     for key, label in (("title_of_invention", "title"), ("international_application_no", "PCT number"),
                        ("international_filing_date", "PCT filing date"), ("category_of_applicant", "applicant category")):
         if not data.get(key):
@@ -585,6 +598,9 @@ def _merge_fields(base, extra, fields):
     incoming_translated = extra.get("_translated") or {}
     for field in fields:
         replaces_original = bool(base.get(field) and incoming_translated.get(field) == base[field])
+        if (field == "international_application_no" and base.get(field)
+                and "PCT" not in str(base[field]).upper() and "PCT" in str(extra.get(field) or "").upper()):
+            replaces_original = True
         if (not extra.get(field) or extra[field] == translated.get(field)
                 or (base.get(field) and not replaces_original
                     and ((field not in reasons and field not in translated)
@@ -673,6 +689,11 @@ def _post_process(data: dict) -> dict:
     data.setdefault("title_of_invention", "")
     data.setdefault("international_application_no", "")
     data.setdefault("international_filing_date", "")
+    pct = str(data.get("international_application_no") or "").strip()
+    if pct and "PCT" not in pct.upper():
+        data.setdefault("_invalid_fields", {})["international_application_no"] = pct
+    else:
+        data.get("_invalid_fields", {}).pop("international_application_no", None)
     data.setdefault("category_of_applicant", "")
     data.setdefault("applicants", [])
     data.setdefault("inventors", [])
