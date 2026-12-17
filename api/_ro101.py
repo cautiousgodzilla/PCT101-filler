@@ -72,13 +72,14 @@ def parse_request(pages):
         if not re.search(r"\bPCT(?: REQUEST|/RO/101)\b", text, re.I):
             continue
         out["is_ro101"] = True
-        number = _get(r"International Application No\.?\s+(PCT/[A-Z]{2}\d{4}/\d{6})", text)
+        number = _get(r"International Application No\.?\s+((?:PCT/)?[A-Z]{2}\d{4}/?\d{6})\b", text)
         if number:
-            out["international_application_no"] = number
+            compact = number.upper().removeprefix("PCT/").replace("/", "")
+            out["international_application_no"] = f"PCT/{compact[:6]}/{compact[6:]}"
             out["international_filing_date"] = _date(text.split(number, 1)[1][:120])
         title = _get(r"Title of Invention\s+([\s\S]{1,800}?)\n.{0,10}Applicant$", text)
         if title:
-            out["title_of_invention"] = " ".join(title.split())
+            out["title_of_invention"] = " ".join(title.replace("-\n", "-").split())
 
         for block in re.split(r"(?im)^.*?This person is\s+|^.*?Agent or common representative.*$", text):
             role = _get(r"\A(Applicant only|Inventor only|Applicant and inventor)\b", block)
@@ -92,6 +93,7 @@ def parse_request(pages):
                 name = f"{first.strip()} {last.strip()}"
             address = _get(r"\bAddress +(.+(?:\n.+)*)", block)
             address = re.split(r"(?im)\n.*?(?:State of |Applicant and/or inventor|Agent or common|DESIGNATIONS)", address)[0]
+            address = re.sub(r"^clo\s+", "c/o ", address)
             lines = address.splitlines()
             address = " ".join(lines[:-1]).rstrip(",") + ", " + lines[-1] if len(lines) > 1 else address
             person = dict(name=name, address=address,
@@ -115,7 +117,7 @@ def parse_request(pages):
             count = _get(rf"\b{label} +(\d+)\b", checklist)
             if count:
                 out[key] = int(count)
-    if out["applicants"] and all(re.search(r"\b(?:LIMITED|LTD|INC|GMBH|LLC|CORPORATION)\.?$", a["name"], re.I)
+    if out["applicants"] and all(re.search(r"\b(?:LIMITED|LTD|INC|GMBH|LLC|AB|CORPORATION)\.?$", a["name"], re.I)
                                  for a in out["applicants"]):
         out["category_of_applicant"] = "Other than Natural Person"
         out["_inferred"] = {"category_of_applicant": "Applicant name"}

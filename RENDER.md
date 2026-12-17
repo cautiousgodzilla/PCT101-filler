@@ -58,8 +58,9 @@ git push
    (If you skip the DB, set
    `FIRM_CONFIG_JSON` instead — see step 4.)
 
-For an existing database, run the idempotent `signing_agent_signature` column
-migration in `supabase_schema.sql`. The firm profile accepts a PNG or JPEG,
+For an existing database, run the [firm signature migration](supabase/migrations/20261217000000_firm_signature.sql)
+in the Supabase SQL Editor. It adds the signature and fax columns and reloads
+the API schema. The firm profile accepts a PNG or JPEG,
 and the generator includes it when **Include the signing agent signature**
 is selected. Users who were admitted under auto-confirmed signup should have
 their firm email ownership verified before using a shared signature.

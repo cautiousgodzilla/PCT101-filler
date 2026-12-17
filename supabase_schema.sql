@@ -21,7 +21,7 @@ create table if not exists public.firms (
   updated_at          timestamptz not null default now()
 );
 
--- Migration for firms created before firm_fax existed (idempotent).
+-- Migration for existing firms (idempotent).
 alter table public.firms add column if not exists firm_fax text not null default '';
 alter table public.firms add column if not exists signing_agent_signature text not null default '';
 
@@ -47,3 +47,5 @@ create index if not exists agents_firm_id_idx on public.agents (firm_id);
 alter table public.firms        enable row level security;
 alter table public.firm_domains enable row level security;
 alter table public.agents       enable row level security;
+
+notify pgrst, 'reload schema';

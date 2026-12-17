@@ -27,17 +27,41 @@ export const ReviewInferences = (() => {
     return countries.get(tail) || "";
   }
 
+  const byName = new Map(codes.map(code => [regions.of(code).toLowerCase(), code]));
+  function countryCode(value) {
+    const key = String(value || "").trim().replace(/\./g, "").toLowerCase();
+    const aliases = { "united states of america": "US", usa: "US", uk: "GB", uae: "AE",
+      "people's republic of china": "CN", "republic of korea": "KR", "viet nam": "VN",
+      turkey: "TR", indian: "IN", chinese: "CN", german: "DE", american: "US", british: "GB" };
+    return byName.get(key) || aliases[key] || (key.length === 2 ? key.toUpperCase() : value);
+  }
+
+  function priority(data) {
+    const source = data.priority_details || {};
+    const result = { ...source, _inferred: { ...source._inferred } };
+    if (source.country || source.application_number || source.filing_date) {
+      const names = (data.applicants || []).map(a => a.name).filter(Boolean).join(", ");
+      for (const [key, value] of [["applicant_name", names], ["title", data.title_of_invention]]) {
+        if (!result[key] && value) {
+          result[key] = value;
+          result._inferred[key] = "Copied from the PCT application. Check against the earlier filing";
+        }
+      }
+    }
+    return result;
+  }
+
   function suggest(person) {
     const country = addressCountry(person.address);
     if (!country) return person;
     const result = { ...person, _inferred: { ...person._inferred } };
     for (const field of ["nationality", "country_of_residence"]) {
       if (!String(person[field] || "").trim()) {
-        result[field] = country;
+        result[field] = countryCode(country);
         result._inferred[field] = "Country in the inventor’s postal address";
       }
     }
     return result;
   }
-  return { suggest, addressCountry };
+  return { suggest, addressCountry, countryCode, priority };
 })();

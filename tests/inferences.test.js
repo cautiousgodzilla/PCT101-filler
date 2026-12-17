@@ -6,8 +6,8 @@ const { suggest, addressCountry } = ReviewInferences;
 test("missing inventor fields are labelled suggestions, with the source left intact", () => {
   const source = { address: "Bengaluru, India", nationality: "", country_of_residence: "" };
   const result = suggest(source);
-  assert.equal(result.nationality, "India");
-  assert.equal(result.country_of_residence, "India");
+  assert.equal(result.nationality, "IN");
+  assert.equal(result.country_of_residence, "IN");
   assert.deepEqual(Object.keys(result._inferred), ["nationality", "country_of_residence"]);
   assert.equal(source.nationality, "");
 });
@@ -16,7 +16,7 @@ test("explicit details override the address and unrelated reasons survive", () =
   const result = suggest({ nationality: "IN", address: "Plano, Texas 75093, United States of America",
     _inferred: { name: "Name on another page" } });
   assert.equal(result.nationality, "IN");
-  assert.equal(result.country_of_residence, "United States of America");
+  assert.equal(result.country_of_residence, "US");
   assert.deepEqual(Object.keys(result._inferred), ["name", "country_of_residence"]);
 });
 
@@ -25,4 +25,15 @@ test("ambiguous or absent address endings do not supply a country", () => {
     assert.equal(addressCountry(value), "");
   assert.equal(addressCountry("Plano, U.S.A."), "United States of America");
   assert.equal(addressCountry("Tokyo\nJapan"), "Japan");
+});
+
+test("only missing priority values are suggested when there is a priority claim", () => {
+  const base = { applicants: [{name: "Example"}], title_of_invention: "Sensor" };
+  assert.equal(ReviewInferences.priority(base).title, undefined);
+  const p = ReviewInferences.priority({...base, priority_details: { country: "SE", title: "Earlier" }});
+  assert.equal(p.title, "Earlier");
+  assert.equal(p.applicant_name, "Example");
+  assert.deepEqual(Object.keys(p._inferred), ["applicant_name"]);
+  assert.equal(ReviewInferences.countryCode("China"), "CN");
+  assert.equal(ReviewInferences.countryCode("Sweden"), "SE");
 });

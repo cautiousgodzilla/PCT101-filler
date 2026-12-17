@@ -3,7 +3,7 @@ import base64
 import binascii
 from io import BytesIO
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 
 MAX_SIGNATURE_BYTES = 1024 * 1024
@@ -22,7 +22,7 @@ def clean_signature(value):
         with Image.open(BytesIO(raw), formats=["PNG", "JPEG"]) as source:
             if source.width * source.height > 2_000_000 or getattr(source, "n_frames", 1) != 1:
                 raise ValueError
-            image = source.convert("RGBA")
+            image = ImageOps.exif_transpose(source).convert("RGBA")
             image.thumbnail((900, 350))
             # Use a new canvas so EXIF, comments and ICC data are never copied.
             pixels = Image.new("RGBA", image.size)

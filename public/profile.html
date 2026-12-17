@@ -49,7 +49,7 @@
       <div><label>Signing agent IN/PA</label><input id="signing_agent_inpa" /></div>
     </div>
     <label for="signing_agent_signature">Signing agent signature image</label>
-    <input id="signing_agent_signature" type="file" accept="image/png,image/jpeg" aria-describedby="signatureStatus signatureHint" />
+    <input id="signing_agent_signature" type="file" accept="image/png,image/jpeg" aria-describedby="signatureStatus signatureHint" disabled />
     <p class="hint" id="signatureHint">PNG or JPEG, up to 1 MB and 2 megapixels. Changing the signing agent clears the old signature unless you upload a replacement.</p>
     <p id="signatureStatus" class="hint" role="status"></p>
     <button type="button" class="btn-rm" id="removeSignature" hidden>Remove saved signature</button>
@@ -77,9 +77,13 @@
 
   function showSavedSignature(firm) {
     removeSavedSignature = false;
-    $("signing_agent_signature").value = "";
+    const input = $("signing_agent_signature");
+    input.value = "";
+    input.disabled = firm?.signature_upload_available !== true;
     const saved = Boolean(firm?.has_signing_agent_signature);
-    $("signatureStatus").textContent = saved ? "A signature is saved for this firm." : "No signature saved.";
+    $("signatureStatus").textContent = input.disabled
+      ? "Signature upload needs the Supabase firm signature migration. Other profile fields can still be saved."
+      : saved ? "A signature is saved for this firm." : "No signature saved.";
     $("removeSignature").hidden = !saved;
   }
 

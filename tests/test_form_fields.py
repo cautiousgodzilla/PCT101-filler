@@ -5,6 +5,7 @@ import base64
 from io import BytesIO
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from docx import Document
 from PIL import Image
@@ -119,7 +120,8 @@ class SignatureTests(unittest.TestCase):
         self.assertTrue(base64.b64decode(signature).startswith(b"\x89PNG"))
         self.assertRaises(ValueError, clean_signature, "not an image")
         bundle = {"firm": {"signing_agent_signature": signature}, "agents": []}
-        self.assertEqual(_db.public_firm_bundle(bundle)["firm"], {"has_signing_agent_signature": True})
+        self.assertEqual(_db.public_firm_bundle(bundle)["firm"],
+                         {"signature_upload_available": True, "has_signing_agent_signature": True})
         with patch.object(_db, "_rest", return_value=[{"domain": "firm.example", "firm_id": "a"}]):
             self.assertEqual(_db._firm_id_for_domain("firm.example"), "a")
             self.assertIsNone(_db._firm_id_for_domain("firm.example.unrelated"))
@@ -146,6 +148,34 @@ class SignatureTests(unittest.TestCase):
             rest.reset_mock()
             _db.save_firm("agent@firm.example", fields, [], "")
             self.assertEqual(rest.call_args_list[0].kwargs["body"]["signing_agent_signature"], "")
+
+    def test_pre_migration_profile_can_save_other_details_but_cannot_upload(self):
+        bundle = {"firm": {"id": "firm-1"}, "agents": []}
+        fields = {"firm_fax": "123", "signing_agent_name": "Sample Agent", "signing_agent_inpa": "9999"}
+        self.assertFalse(_db.public_firm_bundle(bundle)["firm"]["signature_upload_available"])
+        with (patch.object(_db, "is_configured", return_value=True),
+              patch.object(_db, "ensure_firm_bundle", return_value=bundle),
+              patch.object(_db, "_firm_bundle", return_value=bundle),
+              patch.object(_db, "_rest") as rest):
+            with self.assertRaisesRegex(_db.SignatureSchemaRequired, "SQL Editor"):
+                _db.save_firm("agent@firm.example", fields, [], self.signature())
+            rest.assert_not_called()
+            self.assertEqual(_db.save_firm("agent@firm.example", fields, []), bundle)
+            self.assertNotIn("firm_fax", rest.call_args_list[0].kwargs["body"])
+
+    def test_stale_postgrest_schema_for_signature_gets_actionable_error(self):
+        bundle = {"firm": {"id": "firm-1", "signing_agent_signature": ""}, "agents": []}
+        fields = {"signing_agent_name": "Sample Agent", "signing_agent_inpa": "9999"}
+        for code in ("PGRST204", "42703"):
+            with self.subTest(code=code):
+                body = BytesIO(('{"code": "%s", "message": "missing signing_agent_signature"}' % code).encode())
+                api_error = HTTPError("", 400, "Bad Request", {}, body)
+                with (patch.object(_db, "is_configured", return_value=True),
+                      patch.object(_db, "ensure_firm_bundle", return_value=bundle),
+                      patch.object(_db, "_rest", side_effect=api_error) as rest):
+                    with self.assertRaises(_db.SignatureSchemaRequired):
+                        _db.save_firm("agent@firm.example", fields, [], self.signature())
+                    rest.assert_called_once()
 
     def test_signature_is_opt_in_and_inserts_at_form_signature_locations(self):
         firm = {"agent_name": "Sample Agent", "agent_inpa": "9999", "signing_agent_signature": self.signature()}
@@ -178,3 +208,77 @@ class SignatureTests(unittest.TestCase):
         with patch("api._forms._resolve_firm", return_value=firm):
             with self.assertRaisesRegex(ValueError, "configured signing agent"):
                 fill_form("5", {"include_signature": True, "agent_name": "Someone Else"})
+
+
+class BenchmarkFormatTests(unittest.TestCase):
+    def test_priority_declaration_and_categories(self):
+        details = dict(country="SE", application_number="1234-5", filing_date="2024-07-11",
+                       applicant_name="Original applicant", title="Earlier title", ipc="B01")
+        text = document_text("1", dict(priority_details=details))
+        for v in ("Original applicant", "Earlier title", "B01", "11 July 2024", "☑",
+                  "Other than Natural Person (", "Others ("):
+            self.assertIn(v, text)
+        self.assertIn("☒", document_text("1", {}))
+        for cat in ("Natural Person", "Other than Natural Person", "Educational Institution", "Startup", "Small Entity"):
+            doc = Document(BytesIO(fill_form("1", dict(category_of_applicant=cat))))
+            checked = ["".join(p.xpath(".//w:t/text()")).split(" (")[0] for p in doc.element.xpath(".//w:p")
+                       if "(\uf0fc)" in "".join(p.xpath(".//w:t/text()"))]
+            self.assertIn(cat, checked)
+            self.assertIn("Yes" if cat == "Natural Person" else "No", checked)
+            if cat != "Natural Person":
+                self.assertIn("Other than Natural Person", checked)
+            self.assertEqual("Others" in checked, cat == "Other than Natural Person")
+
+    def test_form3_publication_and_form5_verb(self):
+        people = [dict(name="Test applicant", nationality="China", country_of_residence="China", address="Main Street")]
+        data = dict(applicants=people, inventors=people, international_application_no="PCT/EP2025/010203",
+                    international_publication_no="WO2026000111", publication_date="2026-01-02")
+        self.assertIn("02 January 2026 / WO2026000111", document_text("3", data))
+        doc = Document(BytesIO(fill_form("3", data)))
+        name = next(r for r in doc.element.xpath(".//w:r") if "".join(r.xpath("./w:t/text()")) == "Test applicant")
+        self.assertTrue(name.xpath("./w:rPr/w:b"))
+        self.assertEqual(doc.tables[-1]._tbl.xpath("./w:tblPr/w:jc/@w:val"), ["center"])
+        for count, verb in ((1, "is"), (2, "are")):
+            text = document_text("5", dict(data, inventors=people*count))
+            self.assertIn("CN", text)
+            self.assertNotIn("China", text)
+            self.assertRegex(text, r"Dated [^\n]+ " + verb + r"\b")
+
+    def test_form18_is_clean_and_has_independent_publication_date(self):
+        data = dict(applicants=[dict(name="Alpha", nationality="China", address="Road 1"),
+                                dict(name="Beta", nationality="India", address="Road 2")],
+                    publication_date="2024-02-02", india_publication_date="2026-08-08")
+        doc = Document(BytesIO(fill_form("18", data)))
+        self.assertEqual(len(doc.inline_shapes), 0)
+        text = "".join(doc.element.xpath(".//w:t/text()"))
+        for value in ("08 August 2026", "Alpha", "Beta", "CN", "IN", "Road 1.", "Road 2."):
+            self.assertIn(value, text)
+        for value in ("WYOMING", "1325", "February 2024", "{person"):
+            self.assertNotIn(value, text)
+
+    def test_compact_international_number(self):
+        from api._ro101 import parse_request
+        result = parse_request(["PCT REQUEST\nInternational Application No. EP2025069885\nFiling Date (11.07.2025)"])
+        self.assertEqual(result["international_application_no"], "PCT/EP2025/069885")
+        self.assertEqual(result["international_filing_date"], "11/07/2025")
+
+    def test_form2_claims_and_abstract_title_order(self):
+        src = Document()
+        for text in ("Description", "No number.", "CLAIMS", "1. A sensor.", "2. The sensor of claim 1.",
+                     "Signature: ____", "Sensor", "", "ABSTRACT", "[0008] A pH sensor."):
+            src.add_paragraph(text)
+        buf = BytesIO()
+        src.save(buf)
+        data = dict(title_of_invention="Sensor", include_signature=True)
+        firm = dict(agent_name="Test", agent_inpa="9999", signing_agent_signature=SignatureTests.signature())
+        with patch("api._forms._resolve_firm", return_value=firm):
+            with self.assertRaisesRegex(ValueError, "specification"):
+                fill_form("2", data)
+            data["specification"] = base64.b64encode(buf.getvalue()).decode()
+            doc = Document(BytesIO(fill_form("2", data)))
+        self.assertEqual(len(doc.inline_shapes), 1)
+        texts = [p.text for p in doc.paragraphs]
+        self.assertIn("No number.", texts)
+        self.assertEqual(texts[-3:], ["ABSTRACT", "Sensor", "A pH sensor."])
+        self.assertEqual(texts[texts.index("1. A sensor.") + 1], "")
+        self.assertIn("INPA-9999", texts[texts.index("2. The sensor of claim 1.") + 1])

@@ -145,8 +145,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not (user or {}).get("email_confirmed_at"):
                     self._json(403, {"error": "Verify your email address to edit your firm profile."})
                     return
-                bundle = _db.save_firm(email, req.get("firm") or {}, req.get("agents") or [],
-                                       req.get("signing_agent_signature"))
+                try:
+                    bundle = _db.save_firm(email, req.get("firm") or {}, req.get("agents") or [],
+                                           req.get("signing_agent_signature"))
+                except _db.SignatureSchemaRequired as exc:
+                    self._json(409, {"error": str(exc), "code": "signature_schema_required"})
+                    return
                 if bundle is None:
                     self._json(502, {"error": "Could not save to Supabase."})
                     return

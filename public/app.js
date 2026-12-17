@@ -69,8 +69,8 @@ import { ReviewInferences } from "./inferences.js";
       <div class="field"><label>Address (comma kept before country)</label><textarea class="f-address"></textarea></div>
     `;
     block.querySelector(".f-name").value = p.name || "";
-    block.querySelector(".f-nationality").value = p.nationality || "";
-    block.querySelector(".f-country").value = p.country_of_residence || "";
+    block.querySelector(".f-nationality").value = ReviewInferences.countryCode(p.nationality) || "";
+    block.querySelector(".f-country").value = ReviewInferences.countryCode(p.country_of_residence) || "";
     block.querySelector(".f-address").value = p.address || "";
     for (const [field, selector] of Object.entries({
       name: ".f-name", nationality: ".f-nationality", country_of_residence: ".f-country", address: ".f-address"
@@ -101,7 +101,11 @@ import { ReviewInferences } from "./inferences.js";
     $("title_of_invention").value = d.title_of_invention || "";
     $("international_application_no").value = d.international_application_no || "";
     $("international_filing_date").value = d.international_filing_date || "";
-    const pr = d.priority_details || {};
+    for (const key of ["international_publication_no", "publication_date", "india_publication_date", "claims_count", "drawings_count"]) {
+      $(key).value = d[key] ?? "";
+      flag($(key), d._inferred?.[key]);
+    }
+    const pr = ReviewInferences.priority(d);
     $("pr_country").value = pr.country || "";
     $("pr_application_number").value = pr.application_number || "";
     $("pr_filing_date").value = pr.filing_date || "";
@@ -109,10 +113,11 @@ import { ReviewInferences } from "./inferences.js";
     $("pr_title").value = pr.title || "";
     $("pr_ipc").value = pr.ipc || "";
     $("category_of_applicant").value = d.category_of_applicant || "Other than Natural Person";
+    suggestIdentity();
     if (d.application_number) $("application_number").value = d.application_number;
     if (d.filing_date) $("filing_date").value = d.filing_date;
     ["description_pages", "claims_pages_listed", "abstract_pages_listed", "drawings_pages_listed"].forEach((k) => {
-      $(k).value = d[k] || "";
+      $(k).value = d[k] ?? "";
       flag($(k), d._inferred?.[k]);
     });
     for (const key of ["title_of_invention", "international_application_no", "international_filing_date", "application_number", "filing_date"]) {
@@ -132,8 +137,16 @@ import { ReviewInferences } from "./inferences.js";
 
   }
 
+  function suggestIdentity() {
+    const natural = $("category_of_applicant").value === "Natural Person";
+    $("inventors_same").value = natural ? "yes" : "no";
+    flag($("inventors_same"), "Based on applicant category. Verify all names match before choosing Yes");
+    reviewCount();
+  }
+  $("category_of_applicant").addEventListener("change", suggestIdentity);
+
   function collectForm() {
-    const num = (id) => parseInt($(id).value, 10) || 0;
+    const num = (id) => $(id).value.trim() === "" ? "" : parseInt($(id).value, 10);
     const forms = Array.from(document.querySelectorAll(".form-chk:checked")).map((c) => c.value);
     return {
       forms,
@@ -141,6 +154,10 @@ import { ReviewInferences } from "./inferences.js";
       international_application_no: $("international_application_no").value.trim(),
       international_filing_date: $("international_filing_date").value.trim(),
       category_of_applicant: $("category_of_applicant").value,
+      inventors_same: $("inventors_same").value === "yes",
+      international_publication_no: $("international_publication_no").value.trim(),
+      publication_date: $("publication_date").value.trim(),
+      india_publication_date: $("india_publication_date").value.trim(),
       application_number: $("application_number").value.trim(),
       filing_date: $("filing_date").value.trim(),
       priority_details: {
@@ -386,6 +403,8 @@ import { ReviewInferences } from "./inferences.js";
       payload.include_signature = $("include_signature").checked;
       if (!payload.forms.length) throw new Error("Select at least one form to generate.");
       const spec = $("specification").files[0];
+      if (payload.include_signature && payload.forms.includes("2") && !spec)
+        throw new Error("Attach a specification to sign Form 2 after the claims, or deselect Form 2.");
       if (spec && payload.forms.includes("2")) {
         if (!/\.docx$/i.test(spec.name) || !spec.size || spec.size > 15 * 1024 * 1024)
           throw new Error("Choose a non-empty .docx specification up to 15 MB.");

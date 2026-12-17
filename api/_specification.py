@@ -80,79 +80,138 @@ _DESCRIPTION = {
     "SUMMARY", "SUMMARY OF INVENTION", "SUMMARY OF THE INVENTION", "STATEMENT OF INVENTION",
     "BRIEF DESCRIPTION OF DRAWINGS", "BRIEF DESCRIPTION OF THE DRAWINGS",
     "DETAILED DESCRIPTION", "DETAILED DESCRIPTION OF THE INVENTION", "DETAILED DESCRIPTION OF INVENTION",
+    "DETAILED DESCRIPTION OF EMBODIMENT(S)", "NUMBERED STATEMENTS",
     "EXAMPLES", "ADVANTAGES", "INDUSTRIAL APPLICABILITY", "DISCLOSURE OF THE INVENTION",
 }
 
 
-def _number_paragraph(para, number):
-    # Replace a pasted patent paragraph label even if split over several runs.
-    nodes = para._p.xpath(".//w:t")
-    old = re.match(r"^\s*\[\s*\d{1,6}\s*\]\s*", "".join(n.text or "" for n in nodes))
-    if old:
-        remaining = old.end()
-        for node in nodes:
-            text = node.text or ""
-            node.text = text[remaining:]
-            remaining -= len(text)
-            if remaining <= 0:
+def _label(para):
+    return " ".join(para.text.upper().split()).rstrip(":").strip()
+
+
+def _prepare_sections(doc, title):
+    """Leave source description and claim numbers intact. Separate only top-level claims."""
+    # Some specifications begin their abstract section with the title above the label.
+    # Move that title below the label before locating the end of the claims.
+    for p in doc.paragraphs:
+        if _label(p) not in _ABSTRACT:
+            continue
+        prior = p._p.getprevious()
+        while prior is not None and prior.tag == qn("w:p") and not _label(Paragraph(prior, doc)):
+            if prior.xpath("./w:pPr/w:sectPr | .//w:drawing | .//w:br"):
                 break
-    marker = para.add_run(f"[{number:04d}] ")
-    para._p.insert(1, marker._r)  # immediately after paragraph properties
+            prior = prior.getprevious()
+        if prior is not None and prior.tag == qn("w:p"):
+            candidate = Paragraph(prior, doc)
+            if title and _label(candidate) == title:
+                p._p.addnext(prior)
+                # Empty spacer paragraphs left behind after moving the title
+                # would occupy a page between a section break and the label.
+                prev = p._p.getprevious()
+                while (prev is not None and prev.tag == qn("w:p")
+                       and not _label(Paragraph(prev, doc))
+                       and not prev.xpath("./w:pPr/w:sectPr | .//w:drawing | .//w:pict | .//w:br | .//w:fldChar | .//w:bookmarkStart")):
+                    prev.getparent().remove(prev)
+                    prev = p._p.getprevious()
+    claims = False
+    previous_claim = False
+    abstract = False
+    for p in doc.paragraphs:
+        label = _label(p)
+        if not label:
+            continue
+        if label in _CLAIMS | _ABSTRACT:
+            prev = p._p.getprevious()
+            needs_break = (prev is None or prev.tag != qn("w:p") or not prev.xpath(
+                "./w:pPr/w:sectPr[not(w:type) or w:type/@w:val='nextPage'] | .//w:br[@w:type='page']"))
+        if label in _CLAIMS:
+            claims, abstract, previous_claim = True, False, False
+            p.text = "We Claim:"
+            p.paragraph_format.page_break_before = needs_break
+        elif label in _ABSTRACT:
+            claims, abstract = False, True
+            p.text = "ABSTRACT"
+            p.paragraph_format.page_break_before = needs_break
+            following = p._p.getnext()
+            while following is not None and following.tag == qn("w:p") and not _label(Paragraph(following, doc)):
+                following = following.getnext()
+            if title and (following is None or following.tag != qn("w:p") or
+                          _label(Paragraph(following, doc)) != title):
+                heading = doc.add_paragraph(title)
+                p._p.addnext(heading._p)
+        elif label in _DESCRIPTION or label == "DRAWINGS":
+            claims = abstract = False
+        elif claims:
+            numbered = (re.match(r"^\s*(?:claim\s+)?\d+[.)\s]", p.text, re.I)
+                        or p.style.name.lower().startswith("list number")
+                        or bool(p._p.xpath("./w:pPr/w:numPr[not(w:ilvl) or w:ilvl/@w:val='0']")))
+            if numbered and previous_claim:
+                prev = p._p.getprevious()
+                if prev is not None and (prev.tag != qn("w:p") or _label(Paragraph(prev, doc))):
+                    p.insert_paragraph_before()
+            previous_claim = True
+        elif abstract and label != title:
+            # Remove patent paragraph labels only in the abstract. Keep technical text and runs.
+            nodes = p._p.xpath(".//w:t")
+            prefix = re.match(r"^\s*\[\s*\d{1,6}\s*\]\s*", "".join(n.text or "" for n in nodes))
+            if prefix:
+                remaining = prefix.end()
+                for node in nodes:
+                    text = node.text or ""
+                    node.text = text[remaining:]
+                    remaining -= len(text)
+                    if remaining <= 0:
+                        break
+            if p.style.name.lower().startswith("list"):
+                p.style = "Normal"
+            for num in p._p.xpath("./w:pPr/w:numPr"):
+                num.getparent().remove(num)
 
 
 def _format_body(doc, title):
-    number = 0
-    number_lines = True
-    in_abstract = False
-    in_claims = False
     title = " ".join(title.upper().split()).rstrip(":")
-    first = True
+    _prepare_sections(doc, title)
+    if title and doc.paragraphs:
+        first = next((p for p in doc.paragraphs if _label(p)), None)
+        if first is not None and _label(first) in _DESCRIPTION:
+            first.insert_paragraph_before(title)
+    in_abstract = False
     for el in doc.element.body.iter(qn("w:p")):
         para = Paragraph(el, doc)
         fmt = para.paragraph_format
         fmt.line_spacing = 1.5
         fmt.space_before = fmt.space_after = Pt(0)
         props = el.get_or_add_pPr()
-        label = " ".join(para.text.upper().split()).rstrip(":").strip()
+        label = _label(para)
         if label and not el.xpath("ancestor::w:tbl | ancestor::w:txbxContent"):
-            style = para.style.name.lower()
-            section = label in _DESCRIPTION or label in _ABSTRACT or label in _CLAIMS or label == "DRAWINGS"
-            # Some pasted titles and headings use Normal with direct bold formatting.
-            runs = [r for r in para.runs if r.text.strip()]
-            standalone_bold = (len(label) < 150 and not label.endswith((".", ";"))
-                               and bool(runs) and all(r.bold for r in runs))
-            is_title = (style == "title" or label in (title, "TITLE", "TITLE OF THE INVENTION")
-                        or (first and not title and not section and standalone_bold))
-            first = False
-            heading = (is_title or section or style.startswith("heading")
-                       or (standalone_bold and not in_abstract and not in_claims)
-                       or bool(el.xpath("./w:pPr/w:outlineLvl[@w:val!='9']")))
-            if heading and not is_title:
+            if label in _ABSTRACT | _CLAIMS | _DESCRIPTION | {"DRAWINGS"}:
                 in_abstract = label in _ABSTRACT
-                in_claims = label in _CLAIMS
-                number_lines = not in_abstract and label != "DRAWINGS"
-            # Claims, bullets and other native Word lists have their own numbering.
-            is_list = style.startswith("list") or bool(el.xpath("./w:pPr/w:numPr"))
-            if not heading and not is_list and not in_claims and (number_lines or in_abstract):
-                number += 1
-                _number_paragraph(para, number)
+            is_title = label == title or para.style.name.lower() == "title"
+            heading = (is_title or label in _ABSTRACT | _CLAIMS | _DESCRIPTION | {"DRAWINGS"}
+                       or para.style.name.lower().startswith("heading"))
             if heading:
                 fmt.keep_with_next = True
+            if is_title or label in _ABSTRACT:
+                para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                fmt.first_line_indent = fmt.left_indent = fmt.right_indent = Pt(0)
+                fmt.space_after = Pt(12)
+            elif in_abstract:
+                para.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+            elif label in _CLAIMS:
+                para.alignment = WD_ALIGN_PARAGRAPH.LEFT
+                fmt.space_after = Pt(12)
             if heading or in_abstract:
                 for run in el.iter(qn("w:r")):
                     font = Run(run, para).font
-                    font.bold = True
-                    if is_title or in_abstract:
-                        # Display in capitals without rewriting case-sensitive technical text.
+                    font.bold = heading
+                    if is_title or in_abstract or label in _CLAIMS:
                         font.small_caps = False
-                        font.all_caps = True
+                        font.all_caps = is_title or label in _ABSTRACT
+                        font.underline = label in _ABSTRACT | _CLAIMS
         for name in ("beforeLines", "afterLines", "beforeAutospacing", "afterAutospacing"):
             props.spacing.attrib.pop(qn("w:" + name), None)
-        suppress = props.find(qn("w:suppressLineNumbers"))
-        if suppress is None:
-            suppress = OxmlElement("w:suppressLineNumbers")
-            props.insert_element_before(suppress, "w:pBdr", "w:shd", "w:tabs", "w:spacing")
-        suppress.set(qn("w:val"), "0" if number_lines else "1")
+        for suppress in props.xpath("./w:suppressLineNumbers"):
+            props.remove(suppress)
     for el in doc.element.body.iter(qn("w:r")):
         _font(el)
 
@@ -187,9 +246,9 @@ def _layout(doc):
         section.left_margin = section.top_margin = Cm(4)
         section.right_margin = section.bottom_margin = Cm(3)
         section.gutter = Cm(0)
-        section.footer_distance = Cm(1.5)
+        section.header_distance = section.footer_distance = Cm(1.25)
         lines = OxmlElement("w:lnNumType")
-        for attr, value in (("countBy", "5"), ("restart", "newPage"), ("distance", "360")):
+        for attr, value in (("countBy", "5"), ("restart", "newPage"), ("start", "0")):
             lines.set(qn("w:" + attr), value)
         props.insert_element_before(lines, "w:vAlign", "w:sectPrChange")
 
@@ -212,12 +271,16 @@ def _sign_claims(doc, firm):
         elif in_claims and label in _ABSTRACT | _DESCRIPTION | {"DRAWINGS"}:
             break
         elif in_claims and text:
-            if label.startswith("SIGNATURE"):
-                return
+            if re.fullmatch(r"SIGNATURE[\s.:_\-]*", label):
+                if paragraph._p.xpath(".//w:drawing | .//w:pict"):
+                    raise ValueError("The claims already contain a signature image. Review the uploaded specification.")
+                paragraph._p.getparent().remove(paragraph._p)
+                break
             last_claim = paragraph
     if last_claim is None:
         raise ValueError("Add a Claims or We Claim heading and at least one claim to place the signature in Form 2.")
     reg = firm.get("agent_inpa", "")
+    last_claim.paragraph_format.keep_with_next = True
     paragraph = doc.add_paragraph()
     last_claim._p.addnext(paragraph._p)
     paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT

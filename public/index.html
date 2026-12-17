@@ -128,7 +128,12 @@
       </fieldset>
 
       <fieldset>
-        <legend>Filing details (Forms 1 / 3 / 5)</legend>
+        <legend>Filing and publication details</legend>
+        <div class="grid g2">
+          <div class="field"><label>WO publication number (Form 3)</label><input type="text" id="international_publication_no" /></div>
+          <div class="field"><label>WO publication date</label><input type="text" id="publication_date" placeholder="DD/MM/YYYY" /></div>
+        </div>
+        <div class="field"><label>Indian publication date under section 11A (Form 18)</label><input id="india_publication_date" type="text" placeholder="DD/MM/YYYY" /></div>
         <div class="grid g2">
           <div class="field"><label>National-phase application number (if allotted)</label><input type="text" id="application_number" placeholder="Only the first six digits appear in the forms" /></div>
           <div class="field"><label>Date the forms are signed / filed</label><input type="text" id="filing_date" placeholder="defaults to today" /></div>
@@ -168,6 +173,9 @@
 
       <fieldset>
         <legend>Inventor(s) — Section 4 / Declarations / Signature</legend>
+        <div class="field"><label for="inventors_same">Are all inventors the same as the applicants?</label>
+          <select id="inventors_same"><option value="yes">Yes</option><option value="no" selected>No</option></select>
+        </div>
         <div id="inventors"></div>
         <button type="button" class="btn-add" data-add="inventor">+ Add inventor</button>
       </fieldset>
@@ -191,12 +199,13 @@
           <label class="chk"><input type="checkbox" class="form-chk" id="form2" value="2" checked /> Form 2 — Complete specification</label>
           <label class="chk"><input type="checkbox" class="form-chk" value="3" checked /> Form 3 — Statement &amp; undertaking (S.8)</label>
           <label class="chk"><input type="checkbox" class="form-chk" value="5" checked /> Form 5 — Declaration of inventorship</label>
+          <label class="chk"><input type="checkbox" class="form-chk" value="18" /> Form 18 — Request for examination</label>
         </div>
         <div id="specField" class="field">
           <label for="specification">Complete specification for Form 2 (.docx, optional)</label>
           <input type="file" id="specification" accept=".docx" />
           <button type="button" id="clearSpec" class="btn-ghost hidden">Remove file</button>
-          <p class="hint">Upload the body without a cover. Use Word’s Title and Heading styles to keep headings out of paragraph numbering. The body starts on a new page in black 12 pt Times New Roman on A4 with 1.5 line spacing. The app replaces headers and footers and renumbers prose from [0001]. Check cross-references before filing. Without a file, you get the cover only.</p>
+          <p class="hint">Upload the body without a cover. Use standalone Claims and Abstract headings. The body starts on a new page in black 12 pt Times New Roman on A4 with 1.5 line spacing. The app replaces headers and footers and preserves description paragraph numbering. Check cross-references before filing. Without a file, you get the cover only.</p>
         </div>
         <p class="hint" style="margin:10px 0 0">Selecting more than one downloads a single .zip; one form downloads a .docx.</p>
         <label class="chk hidden" id="includeSignatureField"><input type="checkbox" id="include_signature" /> Include the signing agent signature saved in the firm profile</label>

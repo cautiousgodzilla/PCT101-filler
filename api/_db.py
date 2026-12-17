@@ -6,8 +6,8 @@ touches these tables, using the service-role key, and scopes every operation to
 the caller's email domain. A "firm" is shared by all email domains mapped to it
 in firm_domains (two domains of one organization -> one firm).
 
-Stdlib only (urllib). Every function fails soft (returns None / does nothing) so
-the app degrades gracefully when Supabase isn't configured or is unreachable.
+The app degrades gracefully when Supabase isn't configured or is unreachable.
+Profile saves report a separate error when the signature migration is missing.
 """
 
 import json
@@ -24,6 +24,24 @@ except ImportError:
 
 FIRM_FIELDS = ("firm_name", "firm_address", "firm_phone", "firm_fax", "firm_email",
                "signing_agent_name", "signing_agent_inpa")
+SIGNATURE_COLUMN = "signing_agent_signature"
+SIGNATURE_MIGRATION_MESSAGE = (
+    "Signature storage is not set up in Supabase. Run the firm signature migration "
+    "in the Supabase SQL Editor, then reload this page."
+)
+
+
+class SignatureSchemaRequired(Exception):
+    """The firm profile database needs the signature migration."""
+
+
+def _missing_signature_column(error):
+    try:
+        detail = json.load(error)
+    except (OSError, ValueError):
+        return False
+    return (detail.get("code") in ("PGRST204", "42703")
+            and SIGNATURE_COLUMN in (detail.get("message") or ""))
 
 
 def is_configured() -> bool:
@@ -111,13 +129,15 @@ def ensure_firm_bundle(email: str):
 
 def public_firm_bundle(bundle: dict) -> dict:
     firm = dict(bundle["firm"])
-    firm["has_signing_agent_signature"] = bool(firm.pop("signing_agent_signature", ""))
+    firm["signature_upload_available"] = SIGNATURE_COLUMN in firm
+    firm["has_signing_agent_signature"] = bool(firm.pop(SIGNATURE_COLUMN, ""))
     return {**bundle, "firm": firm}
 
 
 def save_firm(email: str, firm_fields: dict, agents: list, signature=None):
     """Update the caller's firm (by domain) and replace its agent roster.
-    Returns the refreshed bundle, or None on failure."""
+    Returns the refreshed bundle, or None on a general database failure.
+    Raises SignatureSchemaRequired when an upload requires the migration."""
     if not is_configured():
         return None
     dom = domain_of(email)
@@ -132,21 +152,22 @@ def save_firm(email: str, firm_fields: dict, agents: list, signature=None):
         bundle = ensure_firm_bundle(email)
         if not bundle:
             return None
-        fid = bundle["firm"]["id"]
+        existing_firm = bundle["firm"]
+        fid = existing_firm["id"]
+        if SIGNATURE_COLUMN in clean and SIGNATURE_COLUMN not in existing_firm:
+            raise SignatureSchemaRequired(SIGNATURE_MIGRATION_MESSAGE)
+        if "firm_fax" not in existing_firm:
+            clean.pop("firm_fax")
         # Clear the old image if the saved signing agent changes without a replacement.
-        if (signature is None and bundle["firm"].get("signing_agent_signature")
-                and any(clean[k] != bundle["firm"].get(k) for k in ("signing_agent_name", "signing_agent_inpa"))):
+        if (signature is None and existing_firm.get(SIGNATURE_COLUMN)
+                and any(clean[k] != existing_firm.get(k) for k in ("signing_agent_name", "signing_agent_inpa"))):
             clean["signing_agent_signature"] = ""
         try:
             _rest("PATCH", f"/firms?id=eq.{fid}", body=clean)
         except urllib.error.HTTPError as e:
-            # DB predates the firm_fax column -> save the rest (apply the
-            # supabase_schema.sql migration to persist fax).
-            if "firm_fax" in clean and e.code in (400, 404):
-                clean.pop("firm_fax")
-                _rest("PATCH", f"/firms?id=eq.{fid}", body=clean)
-            else:
-                raise
+            if SIGNATURE_COLUMN in clean and _missing_signature_column(e):
+                raise SignatureSchemaRequired(SIGNATURE_MIGRATION_MESSAGE) from e
+            raise
         _rest("DELETE", f"/agents?firm_id=eq.{fid}")
         rows = [
             {"firm_id": fid, "name": str(a.get("name", "")), "inpa": str(a.get("inpa", "")),

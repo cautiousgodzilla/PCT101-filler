@@ -25,7 +25,8 @@ from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 
 from docx import Document
-from docx.shared import Inches, Pt
+from docx.shared import Cm, Inches, Pt
+from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -110,22 +111,44 @@ def _run_like(run, text):
     return clone
 
 
-def _mark_applicant_category(document, value: str):
-    """Tick exactly one official Form 1 applicant-category checkbox."""
+with open(os.path.join(os.path.dirname(__file__), "countries.json"), encoding="utf8") as _names:
+    _CODES = json.load(_names)
+_CODES.update({"uk": "GB", "united states of america": "US", "usa": "US", "uae": "AE",
+               "people's republic of china": "CN", "republic of korea": "KR", "turkey": "TR",
+               "viet nam": "VN", "indian": "IN", "chinese": "CN", "german": "DE", "american": "US",
+               "japanese": "JP", "french": "FR", "british": "GB", "swiss": "CH"})
+
+
+def country_code(value):
+    value = (value or "").strip()
+    key = value.lower().replace(".", "").replace("’", "'")
+    return _CODES.get(key, key.upper() if len(key) == 2 else value)
+
+
+def _mark_applicant_category(document, value: str, same_people=None):
+    """Mark the parent category, subtype and inventor identity independently."""
     selected = (value or "Other than Natural Person").strip().casefold()
     selected_label = next(
         (label for label in _APPLICANT_CATEGORIES if label.casefold() == selected),
         "Other than Natural Person",
     )
 
+    natural = selected_label == "Natural Person"
+    if same_people is None:
+        same_people = natural
+    selected_labels = {selected_label, "Yes" if same_people else "No"}
+    if not natural:
+        selected_labels.add("Other than Natural Person")
+        if selected_label == "Other than Natural Person":
+            selected_labels.add("Others")
     category_paragraphs = []
     tick_style = None
     for paragraph in document.element.iter(_W_P):
         text = _para_text(paragraph)
         # Match the longest label first: "Natural Person" is contained in
         # "Other than Natural Person".
-        label = next((item for item in sorted(_APPLICANT_CATEGORIES, key=len, reverse=True)
-                      if item in text), None)
+        label = next((item for item in (*_APPLICANT_CATEGORIES, "Yes", "No")
+                      if text.strip().startswith(item + " (")), None)
         if label:
             category_paragraphs.append((paragraph, label))
             if tick_style is None:
@@ -149,7 +172,7 @@ def _mark_applicant_category(document, value: str):
         paragraph.append(_run_like(normal_style, f"{label} ("))
         paragraph.append(_run_like(
             tick_style if tick_style is not None else normal_style,
-            _CHECKED_BOX if label == selected_label else " ",
+            _CHECKED_BOX if label in selected_labels else " ",
         ))
         paragraph.append(_run_like(normal_style, ")"))
 
@@ -290,6 +313,7 @@ FORMS = {
     "1": "form_1_template.docx",  # Application for Grant of Patent
     "2": "form_2_template.docx",  # Provisional / Complete Specification cover
     "3": "form_3_template.docx",  # Statement and Undertaking (Section 8)
+    "18": "form_18_template.docx",
     "5": "form_5_template.docx",  # Declaration as to Inventorship
 }
 
@@ -385,7 +409,10 @@ def _resolve_firm(user_email: str = "") -> dict:
     """
     # 1. Database (the account-linked, editable source of truth).
     try:
-        import _db
+        if __package__:
+            from . import _db
+        else:
+            import _db
         if user_email and _db.is_configured():
             bundle = _db.get_firm_bundle(user_email)
             if bundle:
@@ -878,13 +905,14 @@ def _corresponding_app_rows(data: dict) -> list:
             "fa_grant": "-",
         })
     pct_no = data.get("international_application_no", "")
-    if pct_no:
+    if pct_no or data.get("international_publication_no"):
         rows.append({
             "fa_country": "PCT",
             "fa_app_date": _format_application_date(data.get("international_filing_date")) or "-",
             "fa_app_no": pct_no,
             "fa_status": "Application Published" if data.get("international_publication_no") else "Application Filed",
-            "fa_pub": data.get("international_publication_no", "") or "-",
+            "fa_pub": " / ".join(filter(None, (_format_application_date(data.get("publication_date")),
+                                              data.get("international_publication_no")))) or "-",
             "fa_grant": "-",
         })
     for ca in (data.get("corresponding_applications") or []):
@@ -942,18 +970,47 @@ def _fill_form3_xml(document, data: dict, firm: dict):
             "I/We, {applicant_name} of the address {applicant_address}, hereby declare:",
             "The address of the applicant(s), {applicant_name}, is {applicant_address} I/We hereby declare:",
         )
+    opening = next(p for p in document.element.iter(_W_P) if "{applicant_name}" in _para_text(p))
+    _style_value(opening, "{applicant_name}", document, bold=True)
+    # Keep the two agent blocks compact and avoid a dotted line beside an image.
+    for element in document.element.iter(_W_P):
+        text = _para_text(element).strip()
+        if text.startswith("Signature") and element.xpath(".//w:drawing"):
+            for node in element.iter(_W_T):
+                node.text = ""
+        if (text in ("{agent_name}", "({agent_inpa})", "{firm_name}") or
+                text.lower().startswith(("agent for the applicant", "(digitally signed", "signature"))):
+            para = Paragraph(element, document)
+            para.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            fmt = para.paragraph_format
+            fmt.first_line_indent = fmt.left_indent = fmt.right_indent = Pt(0)
+            fmt.space_before = fmt.space_after = Pt(0)
+            fmt.line_spacing = 1.0
+            if text in ("{agent_name}", "({agent_inpa})", "{firm_name}"):
+                fmt.keep_with_next = True
+    annexure = document.tables[-1]
+    annexure.alignment = WD_TABLE_ALIGNMENT.CENTER
+    for node in annexure._tbl.xpath("./w:tblPr/w:tblInd"):
+        node.getparent().remove(node)
+    for row in annexure.rows:
+        for cell in row.cells:
+            for p in cell.paragraphs:
+                p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                p.paragraph_format.left_indent = p.paragraph_format.right_indent = Pt(0)
+                p.paragraph_format.first_line_indent = Pt(0)
     _replace_tokens_in_element(document.element, mapping)
 
 
-def _unbold_value(paragraph, token, document):
-    """Retain the template's bold label and render its field value in regular text."""
+def _style_value(paragraph, token, document, bold=False):
+    """Set just the field weight, independently of the label and inherited styles."""
     for run in paragraph.findall(_W_R):
         before, marker, after = _para_text(run).partition(token)
         if marker:
             if before:
                 run.addprevious(_run_like(run, before))
             value = _run_like(run, marker)
-            Run(value, document).bold = False
+            Run(value, document).bold = bold
+            Run(value, document).font.cs_bold = bold
             run.addprevious(value)
             if after:
                 run.addprevious(_run_like(run, after))
@@ -990,8 +1047,21 @@ def _fill_form5_xml(document, data: dict, firm: dict):
         paras = cell.findall(_W_P)
         ni = paras.index(name_p)
         block = paras[ni - 1: ni + 3] if ni >= 1 else paras[ni: ni + 3]
-        _unbold_value(paras[ni + 1], "{inv_nationality}", document)
-        _unbold_value(paras[ni + 2], "{inv_address}", document)
+        _style_value(paras[ni + 1], "{inv_nationality}", document)
+        _style_value(paras[ni + 2], "{inv_address}", document)
+        for index, element in enumerate(paras[ni:ni + 3]):
+            para = Paragraph(element, document)
+            fmt = para.paragraph_format
+            fmt.keep_with_next = index < 2
+            indent = 3.25 if index == 2 else 1.25
+            fmt.left_indent = Cm(indent)
+            fmt.first_line_indent = Cm(-indent)
+            fmt.tab_stops.add_tab_stop(Cm(1.25))
+            fmt.space_after = Pt(6 if index == 2 else 0)
+            para.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            for run in para.runs:
+                if "\t" in run.text:
+                    run.text = run.text  # convert literal tabs into Word tab stops
         values = [{
             "inv_no": str(i),
             "inv_name": format_person_name(inv.get("name", "")),
@@ -1001,7 +1071,19 @@ def _fill_form5_xml(document, data: dict, firm: dict):
             "inv_no": "1", "inv_name": "", "inv_nationality": "", "inv_address": "",
         }]
         _clone_paragraph_block(block, values)
+    if len(inventors) == 1:
+        for p in document.element.iter(_W_P):
+            if "{application_number}" in _para_text(p):
+                for node in reversed(list(p.iter(_W_T))):
+                    if (node.text or "").strip():
+                        node.text = re.sub(r"\bare\s*$", "is", node.text)
+                        break
 
+    for p in document.element.iter(_W_P):
+        if _para_text(p).lstrip().startswith(("Signature :-", "Name: {agent_name}", "{firm_name}")):
+            for node in p.iter(_W_T):
+                node.text = (node.text or "").lstrip()
+            Paragraph(p, document).alignment = WD_ALIGN_PARAGRAPH.RIGHT
     _replace_tokens_in_element(document.element, mapping)
 
 
@@ -1116,7 +1198,26 @@ def _fill_form1_xml(document, data: dict, firm: dict):
     # §6 agent roster + §12(i) inventor declarations.
     _clone_agent_groups(document, firm.get("agents", []) or [])
     _clone_inventor_decl(document, inventors)
-    _mark_applicant_category(document, data.get("category_of_applicant", ""))
+    _mark_applicant_category(document, data.get("category_of_applicant", ""), data.get("inventors_same"))
+    priority = data.get("priority_details") or {}
+    fields = [priority.get("country"), priority.get("application_number"),
+              _format_application_date(priority.get("filing_date")), priority.get("applicant_name"),
+              priority.get("title"), priority.get("ipc")]
+    for row in document.element.iter(_W_TR):
+        if "IPC (as classified" in _para_text(row):
+            for cell, value in zip(row.getnext().findall(qn("w:tc")), fields):
+                _collapse_paragraph(cell.find(_W_P), value or "-")
+            break
+    for p in document.element.iter(_W_P):
+        if "given in Paragraph-8" in _para_text(p):
+            # Replace the template's fixed cross bullet for this declaration only.
+            for numbering in p.xpath("./w:pPr/w:numPr"):
+                numbering.getparent().remove(numbering)
+            mark = "☑" if all(v and str(v).strip() not in ("", "-") for v in fields[:3]) else "☒"
+            marker = Paragraph(p, document).add_run(mark + "  ")
+            marker.font.name = "Segoe UI Symbol"
+            p.insert(1, marker._r)
+            break
     claims_row = _find_row_with_token(document, "{claims_count}")
     if claims_row is not None:
         counts = next(p for p in claims_row.iter(_W_P) if "{claims_count}" in _para_text(p))
@@ -1164,6 +1265,14 @@ def _apply_signature(document, form_id, signature):
             for paragraph in block:
                 Paragraph(paragraph, document).paragraph_format.keep_with_next = True
     if form_id == "3":
+        # Keep the main image above its signer, as in the annexure.
+        if paragraphs:
+            line = Paragraph(paragraphs[-1], document)
+            first_agent = next((p for p in document.element.iter(_W_P)
+                                if _para_text(p).strip() == "{agent_name}"), None)
+            if first_agent is not None:
+                first_agent.addprevious(line._p)
+                line.paragraph_format.keep_with_next = True
         # Place a second image just above the agent's name in the annexure.
         agents = [p for p in document.element.iter(_W_P) if _para_text(p).strip() == "{agent_name}"]
         if agents:
@@ -1188,10 +1297,17 @@ def fill_form(form_id: str, data: dict, user_email: str = "") -> bytes:
     if form_id not in FORMS:
         raise ValueError(f"Unknown form id: {form_id!r}")
 
+    data = dict(data)
+    for people in ("applicants", "inventors"):
+        data[people] = [dict(person, nationality=country_code(person.get("nationality")),
+                             country_of_residence=country_code(person.get("country_of_residence")))
+                        for person in data.get(people) or []]
     document = Document(os.path.join(TEMPLATES_DIR, FORMS[form_id]))
     firm = _resolve_firm(user_email)
     signature = ""
-    if data.get("include_signature") is True and (form_id != "2" or "specification" in data):
+    if data.get("include_signature") is True:
+        if form_id == "2" and not data.get("specification"):
+            raise ValueError("Attach the specification to include a signature after the Form 2 claims.")
         signature = firm.get("signing_agent_signature", "")
         if not signature:
             raise ValueError("Upload a signing agent signature in your firm profile before including it.")
@@ -1200,6 +1316,23 @@ def fill_form(form_id: str, data: dict, user_email: str = "") -> bytes:
     _apply_signature(document, form_id, signature)
 
     # --- XML-level (style-preserving) paths -------------------------------
+    if form_id == "18":
+        mapping = _scalar_replacements(data, firm)
+        mapping.update(_date_formats(data.get("filing_date")))
+        mapping.update(application_number=_national_application_number(data),
+                       india_publication_date=_format_application_date(data.get("india_publication_date")) or "__________",
+                       firm_address=normalize_address(mapping.get("firm_address")),
+                       agent_inpa=_form3_agent_registration(mapping.get("agent_inpa")))
+        name = next(p for p in document.element.iter(_W_P) if "{person_name}" in _para_text(p))
+        _clone_paragraph_block([name, name.getnext(), name.getnext().getnext()], [
+            dict(person_name=a.get("name", ""), person_country=a.get("nationality", ""),
+                 person_address=normalize_address(a.get("address"))) for a in data["applicants"] or [{}]
+        ])
+        _replace_tokens_in_element(document.element, mapping)
+        buf = io.BytesIO()
+        document.save(buf)
+        return buf.getvalue()
+
     if form_id == "3":
         _fill_form3_xml(document, data, firm)
         buf = io.BytesIO()
@@ -1220,6 +1353,12 @@ def fill_form(form_id: str, data: dict, user_email: str = "") -> bytes:
 
     # Form 2 — scalar-only fill; the XML engine preserves the template's run
     # styling (incl. the now-12pt bold title).
+    cover = document.tables[0]
+    cover.rows[1].cells[0].add_paragraph()
+    for index in (0, 1, 5, 6):
+        cover.rows[index].height = None
+        for p in cover.rows[index].cells[0].paragraphs:
+            p.paragraph_format.space_before = p.paragraph_format.space_after = Pt(0)
     mapping = _scalar_replacements(data, firm)
     mapping["title_of_invention"] = (mapping["title_of_invention"] or "").upper()
     if len(data.get("applicants") or []) > 1:
