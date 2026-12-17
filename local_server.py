@@ -83,7 +83,8 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(200, {"configured": False})
                     return
                 bundle = _db.ensure_firm_bundle(email) or {"firm": {}, "agents": []}
-                self._json(200, {"configured": True, "domain": _db.domain_of(email), **bundle})
+                self._json(200, {"configured": True, "domain": _db.domain_of(email),
+                                 **_db.public_firm_bundle(bundle)})
             except Exception as e:  # noqa: BLE001
                 self._json(500, {"error": str(e)})
             return
@@ -141,11 +142,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not _db.is_configured():
                     self._json(400, {"error": "Supabase is not configured on the server."})
                     return
-                bundle = _db.save_firm(email, req.get("firm") or {}, req.get("agents") or [])
+                if not (user or {}).get("email_confirmed_at"):
+                    self._json(403, {"error": "Verify your email address to edit your firm profile."})
+                    return
+                bundle = _db.save_firm(email, req.get("firm") or {}, req.get("agents") or [],
+                                       req.get("signing_agent_signature"))
                 if bundle is None:
                     self._json(502, {"error": "Could not save to Supabase."})
                     return
-                self._json(200, {"configured": True, **bundle})
+                self._json(200, {"configured": True, **_db.public_firm_bundle(bundle)})
                 return
 
             user = None
@@ -172,6 +177,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, result)
             elif self.path.startswith("/api/generate"):
                 email = (user or {}).get("email", "") or ""
+                if req.get("include_signature") is True and not (user or {}).get("email_confirmed_at"):
+                    self._json(403, {"error": "Sign in with a verified firm email to include a saved signature."})
+                    return
                 forms = [str(f) for f in (req.get("forms") or ["1"]) if str(f) in FORMS]
                 if len(forms) <= 1:
                     content = fill_form(forms[0] if forms else "1", req, email)

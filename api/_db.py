@@ -17,8 +17,10 @@ import urllib.error
 
 try:
     import _auth
+    from _signatures import clean_signature
 except ImportError:
     from . import _auth  # type: ignore
+    from ._signatures import clean_signature
 
 FIRM_FIELDS = ("firm_name", "firm_address", "firm_phone", "firm_fax", "firm_email",
                "signing_agent_name", "signing_agent_inpa")
@@ -58,13 +60,13 @@ def _rest(method: str, path: str, body=None, prefer: str = ""):
 
 
 def _firm_id_for_domain(email_domain: str):
-    """Substring match (e.g. stored 'examplefirm' matches 'examplefirm.com')."""
+    """Resolve only explicitly mapped domains for a shared firm profile."""
     if not email_domain:
         return None
     rows = _rest("GET", "/firm_domains?select=domain,firm_id") or []
     for r in rows:
         d = (r.get("domain") or "").lower()
-        if d and d in email_domain:
+        if d == email_domain:
             return r.get("firm_id")
     return None
 
@@ -107,7 +109,13 @@ def ensure_firm_bundle(email: str):
         return None
 
 
-def save_firm(email: str, firm_fields: dict, agents: list):
+def public_firm_bundle(bundle: dict) -> dict:
+    firm = dict(bundle["firm"])
+    firm["has_signing_agent_signature"] = bool(firm.pop("signing_agent_signature", ""))
+    return {**bundle, "firm": firm}
+
+
+def save_firm(email: str, firm_fields: dict, agents: list, signature=None):
     """Update the caller's firm (by domain) and replace its agent roster.
     Returns the refreshed bundle, or None on failure."""
     if not is_configured():
@@ -115,12 +123,20 @@ def save_firm(email: str, firm_fields: dict, agents: list):
     dom = domain_of(email)
     if not dom:
         return None
+    clean = {k: str(firm_fields.get(k) or "").strip() for k in FIRM_FIELDS}
+    if signature is not None:
+        clean["signing_agent_signature"] = clean_signature(signature)
+        if clean["signing_agent_signature"] and not (clean["signing_agent_name"] and clean["signing_agent_inpa"]):
+            raise ValueError("Enter the signing agent's name and registration number before uploading a signature.")
     try:
         bundle = ensure_firm_bundle(email)
         if not bundle:
             return None
         fid = bundle["firm"]["id"]
-        clean = {k: str(firm_fields.get(k, "")) for k in FIRM_FIELDS}
+        # Clear the old image if the saved signing agent changes without a replacement.
+        if (signature is None and bundle["firm"].get("signing_agent_signature")
+                and any(clean[k] != bundle["firm"].get(k) for k in ("signing_agent_name", "signing_agent_inpa"))):
+            clean["signing_agent_signature"] = ""
         try:
             _rest("PATCH", f"/firms?id=eq.{fid}", body=clean)
         except urllib.error.HTTPError as e:
@@ -162,6 +178,7 @@ def bundle_to_profile(bundle: dict) -> dict:
         # Signing agent = explicit signing_agent_*, else the FIRST roster agent.
         "agent_name": f.get("signing_agent_name") or first.get("name", ""),
         "agent_inpa": f.get("signing_agent_inpa") or first.get("inpa", ""),
+        "signing_agent_signature": f.get("signing_agent_signature", ""),
         "agent_mobile": first.get("mobile", ""),
         "agents": agents,
     }

@@ -1,6 +1,6 @@
 -- PCT Form Filler — firm/agent profile schema (run once in Supabase SQL editor).
 -- Multi-tenant: a "firm" is shared by everyone whose login-email domain maps to
--- it (firm_domains). Any authenticated user in the firm can edit it. No PII here.
+-- it (firm_domains). Any verified user in the firm can edit it.
 --
 -- Access model: RLS is ON with NO policies, so the anon/authenticated keys CANNOT
 -- read these tables directly. Only the backend (service-role key) reaches them,
@@ -23,6 +23,7 @@ create table if not exists public.firms (
 
 -- Migration for firms created before firm_fax existed (idempotent).
 alter table public.firms add column if not exists firm_fax text not null default '';
+alter table public.firms add column if not exists signing_agent_signature text not null default '';
 
 -- Which email domains belong to which firm (two domains of one organization -> one firm).
 create table if not exists public.firm_domains (

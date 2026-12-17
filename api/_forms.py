@@ -22,13 +22,20 @@ import json
 import os
 import re
 from copy import deepcopy
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 
 from docx import Document
 from docx.shared import Inches, Pt
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.text.paragraph import Paragraph
+from docx.text.run import Run
+
+if __package__:
+    from ._signatures import add_signature_image
+else:
+    from _signatures import add_signature_image
 
 # ---------------------------------------------------------------------------
 # XML-level filling engine (style-preserving)
@@ -245,17 +252,23 @@ def _parse_date(value: str):
             return datetime.strptime(value, fmt).date()
         except ValueError:
             continue
-    return date.today()
+    return None
+
+
+def _format_application_date(value: str) -> str:
+    """Write a full month name and keep an unreadable source date for review."""
+    parsed = _parse_date(value)
+    return parsed.strftime("%d %B %Y") if parsed else (value or "").strip()
 
 
 def _date_formats(value: str) -> dict:
-    """Return the three date renderings used by the templates from one input."""
-    d = _parse_date(value)
+    """Return the date renderings used by the templates from one input."""
+    d = _parse_date(value) or date.today()
     day = _ordinal(d.day)
     return {
         "filing_date_ddmmyyyy": d.strftime("%d/%m/%Y"),
         "date_long": f"{day} day of {d.strftime('%B')}, {d.year}",   # "05th day of February, 2026"
-        "date_filed": f"{day} {d.strftime('%B')} {d.year}",          # "05th February 2026"
+        "date_filed": d.strftime("%d %B %Y"),                       # "05 February 2026"
         "date_ord": f"{day} {d.strftime('%B')}, {d.year}",           # "05th February, 2026"
     }
 
@@ -480,14 +493,16 @@ def normalize_address(address: str, country: str = "") -> str:
 
     country = (country or "").strip().rstrip(".").strip()
     if not country:
-        return addr
+        addr = addr.rstrip("., ").strip()
+        return f"{addr}." if addr else ""
 
     # If the address already ends with the country, normalise the separator.
     pattern = re.compile(r"[,\s]*" + re.escape(country) + r"\.?$", re.IGNORECASE)
     if pattern.search(addr):
         addr = pattern.sub("", addr).rstrip().rstrip(",").strip()
 
-    return f"{addr}, {country}"
+    addr = addr.rstrip("., ").strip()
+    return f"{addr}, {country}." if addr else f"{country}."
 
 
 def format_person_name(name: str) -> str:
@@ -712,7 +727,7 @@ def _row_texts(row):
 
 def fill_priority_and_pct(document, data):
     pct_no = data.get("international_application_no", "")
-    pct_date = data.get("international_filing_date", "")
+    pct_date = _format_application_date(data.get("international_filing_date"))
 
     for table in document.tables:
         rows = table.rows
@@ -830,7 +845,19 @@ def _replace_everywhere(document, mapping):
 # ---------------------------------------------------------------------------
 # Form 3 (Statement & Undertaking u/s 8) — XML-level fill of the new template.
 # ---------------------------------------------------------------------------
-_BLANK_APP_NO = "_______________"
+def _national_application_number(data: dict) -> str:
+    for field in ("application_number", "national_application_number"):
+        prefix = re.match(r"[0-9]{6}", str(data.get(field) or "").strip())
+        if prefix:
+            return f"{prefix.group()}_______"
+    indian_time = timezone(timedelta(hours=5, minutes=30))
+    return f"{datetime.now(indian_time).year}17_______"
+
+
+def _form3_agent_registration(value: str) -> str:
+    value = str(value or "").strip()
+    match = re.fullmatch(r"(?:IN\s*/?\s*PA[\s-]*)?([0-9]+)", value, re.IGNORECASE)
+    return f"INPA-{match[1]}" if match else value
 
 
 def _corresponding_app_rows(data: dict) -> list:
@@ -844,7 +871,7 @@ def _corresponding_app_rows(data: dict) -> list:
     if pr.get("application_number"):
         rows.append({
             "fa_country": pr.get("country", "") or "-",
-            "fa_app_date": pr.get("filing_date", "") or "-",
+            "fa_app_date": _format_application_date(pr.get("filing_date")) or "-",
             "fa_app_no": pr.get("application_number", "") or "-",
             "fa_status": "Application Filed",
             "fa_pub": "-",
@@ -854,7 +881,7 @@ def _corresponding_app_rows(data: dict) -> list:
     if pct_no:
         rows.append({
             "fa_country": "PCT",
-            "fa_app_date": data.get("international_filing_date", "") or "-",
+            "fa_app_date": _format_application_date(data.get("international_filing_date")) or "-",
             "fa_app_no": pct_no,
             "fa_status": "Application Published" if data.get("international_publication_no") else "Application Filed",
             "fa_pub": data.get("international_publication_no", "") or "-",
@@ -863,7 +890,7 @@ def _corresponding_app_rows(data: dict) -> list:
     for ca in (data.get("corresponding_applications") or []):
         rows.append({
             "fa_country": ca.get("country", "") or "-",
-            "fa_app_date": ca.get("app_date", "") or ca.get("filing_date", "") or "-",
+            "fa_app_date": _format_application_date(ca.get("app_date") or ca.get("filing_date")) or "-",
             "fa_app_no": ca.get("app_no", "") or ca.get("application_number", "") or "-",
             "fa_status": ca.get("status", "") or "-",
             "fa_pub": ca.get("pub", "") or "-",
@@ -884,10 +911,9 @@ def _fill_form3_xml(document, data: dict, firm: dict):
         # country); only collapse whitespace — do NOT append the residence code,
         # which would duplicate the country already present in the address.
         "applicant_address": normalize_address(first.get("address", ""), ""),
-        "application_number": data.get("application_number")
-        or data.get("national_application_number") or _BLANK_APP_NO,
+        "application_number": _national_application_number(data),
         "agent_name": data.get("agent_name") or firm.get("agent_name", ""),
-        "agent_inpa": data.get("agent_inpa") or firm.get("agent_inpa", ""),
+        "agent_inpa": _form3_agent_registration(data.get("agent_inpa") or firm.get("agent_inpa")),
         "firm_name": data.get("firm_name") or firm.get("firm_name", ""),
     }
     mapping.update(_date_formats(base_date))
@@ -910,7 +936,29 @@ def _fill_form3_xml(document, data: dict, firm: dict):
             _replace_tokens_in_element(tmpl_tr, {k: "-" for k in
                 ("fa_country", "fa_app_date", "fa_app_no", "fa_status", "fa_pub", "fa_grant")})
 
+    address_line = next((t for t in document.element.iter(_W_T) if "{applicant_address}," in (t.text or "")), None)
+    if address_line is not None and mapping["applicant_address"]:
+        address_line.text = address_line.text.replace(
+            "I/We, {applicant_name} of the address {applicant_address}, hereby declare:",
+            "The address of the applicant(s), {applicant_name}, is {applicant_address} I/We hereby declare:",
+        )
     _replace_tokens_in_element(document.element, mapping)
+
+
+def _unbold_value(paragraph, token, document):
+    """Retain the template's bold label and render its field value in regular text."""
+    for run in paragraph.findall(_W_R):
+        before, marker, after = _para_text(run).partition(token)
+        if marker:
+            if before:
+                run.addprevious(_run_like(run, before))
+            value = _run_like(run, marker)
+            Run(value, document).bold = False
+            run.addprevious(value)
+            if after:
+                run.addprevious(_run_like(run, after))
+            paragraph.remove(run)
+            break
 
 
 # ---------------------------------------------------------------------------
@@ -925,9 +973,8 @@ def _fill_form5_xml(document, data: dict, firm: dict):
     mapping = {
         "applicant_name": data.get("applicant_name")
         or ", ".join(a.get("name", "") for a in applicants if a.get("name")),
-        "applicant_address": normalize_address(first.get("address", ""), ""),
-        "application_number": data.get("application_number")
-        or data.get("national_application_number") or _BLANK_APP_NO,
+        "applicant_address": normalize_address(first.get("address", ""), "").rstrip("."),
+        "application_number": _national_application_number(data),
         "agent_name": data.get("agent_name") or firm.get("agent_name", ""),
         "agent_inpa": data.get("agent_inpa") or firm.get("agent_inpa", ""),
         "firm_name": data.get("firm_name") or firm.get("firm_name", ""),
@@ -943,6 +990,8 @@ def _fill_form5_xml(document, data: dict, firm: dict):
         paras = cell.findall(_W_P)
         ni = paras.index(name_p)
         block = paras[ni - 1: ni + 3] if ni >= 1 else paras[ni: ni + 3]
+        _unbold_value(paras[ni + 1], "{inv_nationality}", document)
+        _unbold_value(paras[ni + 2], "{inv_address}", document)
         values = [{
             "inv_no": str(i),
             "inv_name": format_person_name(inv.get("name", "")),
@@ -1068,12 +1117,21 @@ def _fill_form1_xml(document, data: dict, firm: dict):
     _clone_agent_groups(document, firm.get("agents", []) or [])
     _clone_inventor_decl(document, inventors)
     _mark_applicant_category(document, data.get("category_of_applicant", ""))
+    claims_row = _find_row_with_token(document, "{claims_count}")
+    if claims_row is not None:
+        counts = next(p for p in claims_row.iter(_W_P) if "{claims_count}" in _para_text(p))
+        pages = next(p for p in claims_row.iter(_W_P) if "{claims_pages_listed}" in _para_text(p))
+        counts_props = counts.get_or_add_pPr()
+        if counts_props.ind is not None:
+            counts_props.remove(counts_props.ind)
+        if pages.pPr is not None and pages.pPr.ind is not None:
+            counts_props.insert_element_before(deepcopy(pages.pPr.ind), "w:jc", "w:rPr", "w:sectPr")
 
     # Scalars (title, §9 PCT, page counts, firm/agent service details, date).
     mapping = {
         "title_of_invention": data.get("title_of_invention", ""),
         "international_application_no": data.get("international_application_no", ""),
-        "international_filing_date": data.get("international_filing_date", ""),
+        "international_filing_date": _format_application_date(data.get("international_filing_date")),
         "description_pages": data.get("description_pages", ""),
         "claims_count": data.get("claims_count", ""),
         "claims_pages_listed": data.get("claims_pages_listed", ""),
@@ -1081,7 +1139,7 @@ def _fill_form1_xml(document, data: dict, firm: dict):
         "drawings_count": data.get("drawings_count", ""),
         "drawings_pages_listed": data.get("drawings_pages_listed", ""),
         "firm_name": data.get("firm_name") or firm.get("firm_name", ""),
-        "firm_address": data.get("firm_address") or firm.get("firm_address", ""),
+        "firm_address": normalize_address(data.get("firm_address") or firm.get("firm_address", "")),
         "firm_phone": data.get("firm_phone") or firm.get("firm_phone", ""),
         "firm_fax": data.get("firm_fax") or firm.get("firm_fax", ""),
         "firm_email": data.get("firm_email") or firm.get("firm_email", ""),
@@ -1091,6 +1149,29 @@ def _fill_form1_xml(document, data: dict, firm: dict):
     }
     mapping.update(_date_formats(base_date))
     _replace_tokens_in_element(document.element, mapping)
+
+
+def _apply_signature(document, form_id, signature):
+    if not signature or form_id == "2":
+        return
+    paragraphs = [p for p in document.element.iter(_W_P) if _para_text(p).strip().startswith("Signature")]
+    if paragraphs:
+        # Form 1 also has an office-only signature line at the top.
+        line = Paragraph(paragraphs[-1], document)
+        add_signature_image(line, signature)
+        if form_id == "1":
+            block = [line._p, *list(line._p.itersiblings(tag=_W_P))[:2]]
+            for paragraph in block:
+                Paragraph(paragraph, document).paragraph_format.keep_with_next = True
+    if form_id == "3":
+        # Place a second image just above the agent's name in the annexure.
+        agents = [p for p in document.element.iter(_W_P) if _para_text(p).strip() == "{agent_name}"]
+        if agents:
+            agent = Paragraph(agents[-1], document)
+            image = agent.insert_paragraph_before()
+            image.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            image.paragraph_format.keep_with_next = True
+            add_signature_image(image, signature)
 
 
 # ---------------------------------------------------------------------------
@@ -1109,6 +1190,14 @@ def fill_form(form_id: str, data: dict, user_email: str = "") -> bytes:
 
     document = Document(os.path.join(TEMPLATES_DIR, FORMS[form_id]))
     firm = _resolve_firm(user_email)
+    signature = ""
+    if data.get("include_signature") is True and (form_id != "2" or "specification" in data):
+        signature = firm.get("signing_agent_signature", "")
+        if not signature:
+            raise ValueError("Upload a signing agent signature in your firm profile before including it.")
+        if data.get("agent_name") or data.get("agent_inpa"):
+            raise ValueError("Use the firm's configured signing agent when including a saved signature.")
+    _apply_signature(document, form_id, signature)
 
     # --- XML-level (style-preserving) paths -------------------------------
     if form_id == "3":
@@ -1145,7 +1234,8 @@ def fill_form(form_id: str, data: dict, user_email: str = "") -> bytes:
             from ._specification import append_specification
         else:
             from _specification import append_specification
-        document = append_specification(document, data["specification"], mapping["title_of_invention"])
+        signing_firm = {**firm, "agent_inpa": _form3_agent_registration(firm.get("agent_inpa"))} if signature else None
+        document = append_specification(document, data["specification"], mapping["title_of_invention"], signing_firm)
     buf = io.BytesIO()
     document.save(buf)
     return buf.getvalue()

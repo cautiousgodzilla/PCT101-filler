@@ -42,8 +42,8 @@ git push
    - **Project URL** → `SUPABASE_URL`
    - **anon / publishable key** → `SUPABASE_ANON_KEY`
    - **service_role / secret key** → `SUPABASE_SECRET_KEY` (server-only!)
-2. **Authentication → Sign In / Providers → Email →** turn **off "Confirm email"**
-   (the built-in email sender is rate-limited; off = immediate login on signup).
+2. **Authentication → Sign In / Providers → Email →** enable **"Confirm email"**
+   before using shared signing-agent signatures. Use verified firm accounts.
 3. **Authentication → URL Configuration → Site URL** → your Render URL
    (e.g. `https://pct-form-filler.onrender.com`).
 4. **SQL Editor →** paste [`supabase_schema.sql`](supabase_schema.sql) → **Run**
@@ -53,8 +53,16 @@ git push
    ```bash
    python seed_firm.py        # reads the git-ignored firm_config.json
    ```
-   Now any user in that domain edits it at `/profile`. (If you skip the DB, set
+   Verified users whose full email domain matches a row in `firm_domains` can
+   edit it at `/profile.html`. Add a row for each firm email domain.
+   (If you skip the DB, set
    `FIRM_CONFIG_JSON` instead — see step 4.)
+
+For an existing database, run the idempotent `signing_agent_signature` column
+migration in `supabase_schema.sql`. The firm profile accepts a PNG or JPEG,
+and the generator includes it when **Include the signing agent signature**
+is selected. Users who were admitted under auto-confirmed signup should have
+their firm email ownership verified before using a shared signature.
 
 ---
 

@@ -15,6 +15,11 @@ from docx.shared import Cm, Pt, RGBColor
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
+if __package__:
+    from ._signatures import add_signature_image
+else:
+    from _signatures import add_signature_image
+
 
 def _open_spec(encoded):
     try:
@@ -196,9 +201,40 @@ def _layout(doc):
     footer._p.append(field)
 
 
-def append_specification(cover, encoded, title=""):
+def _sign_claims(doc, firm):
+    in_claims = False
+    last_claim = None
+    for paragraph in doc.paragraphs:
+        text = paragraph.text.strip()
+        label = text.upper().rstrip(":").strip()
+        if label in _CLAIMS:
+            in_claims = True
+        elif in_claims and label in _ABSTRACT | _DESCRIPTION | {"DRAWINGS"}:
+            break
+        elif in_claims and text:
+            if label.startswith("SIGNATURE"):
+                return
+            last_claim = paragraph
+    if last_claim is None:
+        raise ValueError("Add a Claims or We Claim heading and at least one claim to place the signature in Form 2.")
+    reg = firm.get("agent_inpa", "")
+    paragraph = doc.add_paragraph()
+    last_claim._p.addnext(paragraph._p)
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    paragraph.paragraph_format.space_before = Pt(6)
+    paragraph.paragraph_format.line_spacing = 1.5
+    paragraph.paragraph_format.keep_together = True
+    add_signature_image(paragraph, firm["signing_agent_signature"])
+    paragraph.add_run(f"\n{firm['agent_name']} ({reg})\nAgent for the Applicant")
+    for run in paragraph.runs:
+        _font(run._r)
+
+
+def append_specification(cover, encoded, title="", signing_firm=None):
     doc = _open_spec(encoded)
     _format_body(doc, title)
+    if signing_firm:
+        _sign_claims(doc, signing_firm)
     _layout(doc)
     # Includes generated list labels, hyperlinks, line numbers and page fields.
     for name in ("Normal", "Footer", "Line Number", "Page Number", "List Number"):

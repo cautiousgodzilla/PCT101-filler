@@ -48,6 +48,11 @@
       <div><label>Signing agent name</label><input id="signing_agent_name" /></div>
       <div><label>Signing agent IN/PA</label><input id="signing_agent_inpa" /></div>
     </div>
+    <label for="signing_agent_signature">Signing agent signature image</label>
+    <input id="signing_agent_signature" type="file" accept="image/png,image/jpeg" aria-describedby="signatureStatus signatureHint" />
+    <p class="hint" id="signatureHint">PNG or JPEG, up to 1 MB and 2 megapixels. Changing the signing agent clears the old signature unless you upload a replacement.</p>
+    <p id="signatureStatus" class="hint" role="status"></p>
+    <button type="button" class="btn-rm" id="removeSignature" hidden>Remove saved signature</button>
   </div>
 
   <div class="card">
@@ -68,6 +73,29 @@
 <script>
   const $ = (id) => document.getElementById(id);
   const FIRM = ["firm_name","firm_address","firm_phone","firm_fax","firm_email","signing_agent_name","signing_agent_inpa"];
+  let removeSavedSignature = false;
+
+  function showSavedSignature(firm) {
+    removeSavedSignature = false;
+    $("signing_agent_signature").value = "";
+    const saved = Boolean(firm?.has_signing_agent_signature);
+    $("signatureStatus").textContent = saved ? "A signature is saved for this firm." : "No signature saved.";
+    $("removeSignature").hidden = !saved;
+  }
+
+  async function signatureChange() {
+    const file = $("signing_agent_signature").files[0];
+    if (!file) return removeSavedSignature ? "" : undefined;
+    if (!["image/png", "image/jpeg"].includes(file.type) || !file.size || file.size > 1024 * 1024) {
+      throw new Error("Choose a PNG or JPEG signature image up to 1 MB.");
+    }
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
+      reader.onerror = () => reject(new Error("Could not read the signature file."));
+      reader.readAsDataURL(file);
+    });
+  }
 
   function agentRow(a = {}) {
     const d = document.createElement("div");
@@ -108,22 +136,31 @@
     $("scope").innerHTML = "Editing the firm for domain <code>" + (d.domain || "") + "</code>.";
     const f = d.firm || {};
     FIRM.forEach((k) => ($(k).value = f[k] || ""));
+    showSavedSignature(f);
     (d.agents && d.agents.length ? d.agents : [{}]).forEach(addAgent);
   })();
 
   $("btnAdd").addEventListener("click", () => addAgent({}));
+  $("removeSignature").addEventListener("click", () => {
+    removeSavedSignature = true;
+    $("signing_agent_signature").value = "";
+    $("signatureStatus").textContent = "Save your profile to remove the signature.";
+  });
   $("btnSave").addEventListener("click", async () => {
     const msg = $("msg");
     msg.className = "msg"; msg.textContent = "Saving…";
     $("btnSave").disabled = true;
     try {
+      const payload = collect();
+      payload.signing_agent_signature = await signatureChange();
       const res = await fetch("/api/firm", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(await Auth.getAuthHeader()) },
-        body: JSON.stringify(collect()),
+        body: JSON.stringify(payload),
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(d.error || "Save failed");
+      showSavedSignature(d.firm);
       msg.className = "msg ok"; msg.textContent = "✓ Saved — these now fill your forms.";
     } catch (e) {
       msg.className = "msg err"; msg.textContent = "✗ " + e.message;

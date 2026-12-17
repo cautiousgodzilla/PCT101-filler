@@ -383,6 +383,7 @@ import { ReviewInferences } from "./inferences.js";
     $("btnGenerate").disabled = true;
     try {
       const payload = collectForm();
+      payload.include_signature = $("include_signature").checked;
       if (!payload.forms.length) throw new Error("Select at least one form to generate.");
       const spec = $("specification").files[0];
       if (spec && payload.forms.includes("2")) {
@@ -426,6 +427,7 @@ import { ReviewInferences } from "./inferences.js";
     const user = await Auth.getUser();
     const bar = $("userbar");
     if (user && bar) {
+      $("includeSignatureField").classList.remove("hidden");
       bar.innerHTML =
         '<span style="opacity:.9">' + (user.email || "signed in") + '</span> ' +
         '<a href="/profile.html" style="margin-left:8px;color:#dbeafe;font-size:12px;">Firm profile</a> ' +
