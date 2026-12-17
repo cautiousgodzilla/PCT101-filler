@@ -89,6 +89,20 @@ def _label(para):
     return " ".join(para.text.upper().split()).rstrip(":").strip()
 
 
+def _trim_abstract_gap(anchor, doc):
+    """Drop only empty spacer paragraphs. Preserve breaks, figures and fields."""
+    following = anchor.getnext()
+    while following is not None and following.tag == qn("w:p"):
+        if (_label(Paragraph(following, doc)) or
+                following.xpath("./w:pPr/w:sectPr | ./w:pPr/w:pageBreakBefore | "
+                                "./*[not(self::w:pPr or self::w:r)] | "
+                                "./w:r/*[not(self::w:rPr or self::w:t)]")):
+            break
+        following.getparent().remove(following)
+        following = anchor.getnext()
+    return following
+
+
 def _prepare_sections(doc, title):
     """Leave source description and claim numbers intact. Separate only top-level claims."""
     # Some specifications begin their abstract section with the title above the label.
@@ -132,13 +146,12 @@ def _prepare_sections(doc, title):
             claims, abstract = False, True
             p.text = "ABSTRACT"
             p.paragraph_format.page_break_before = needs_break
-            following = p._p.getnext()
-            while following is not None and following.tag == qn("w:p") and not _label(Paragraph(following, doc)):
-                following = following.getnext()
-            if title and (following is None or following.tag != qn("w:p") or
-                          _label(Paragraph(following, doc)) != title):
-                heading = doc.add_paragraph(title)
-                p._p.addnext(heading._p)
+            following = _trim_abstract_gap(p._p, doc)
+            if title:
+                if following is None or following.tag != qn("w:p") or _label(Paragraph(following, doc)) != title:
+                    following = doc.add_paragraph(title)._p
+                    p._p.addnext(following)
+                _trim_abstract_gap(following, doc)
         elif label in _DESCRIPTION or label == "DRAWINGS":
             claims = abstract = False
         elif claims:
@@ -194,12 +207,10 @@ def _format_body(doc, title):
             if is_title or label in _ABSTRACT:
                 para.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 fmt.first_line_indent = fmt.left_indent = fmt.right_indent = Pt(0)
-                fmt.space_after = Pt(12)
             elif in_abstract:
                 para.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
             elif label in _CLAIMS:
                 para.alignment = WD_ALIGN_PARAGRAPH.LEFT
-                fmt.space_after = Pt(12)
             if heading or in_abstract:
                 for run in el.iter(qn("w:r")):
                     font = Run(run, para).font
@@ -233,7 +244,7 @@ def _fit_tables(doc):
             shape.width = Cm(14)
 
 
-def _layout(doc):
+def _layout(doc, number_lines=True):
     settings = doc.settings.element
     for item in settings.xpath("./w:mirrorMargins | ./w:evenAndOddHeaders | ./w:gutterAtTop"):
         settings.remove(item)
@@ -247,58 +258,13 @@ def _layout(doc):
         section.right_margin = section.bottom_margin = Cm(3)
         section.gutter = Cm(0)
         section.header_distance = section.footer_distance = Cm(1.25)
+        if not number_lines:
+            continue
         lines = OxmlElement("w:lnNumType")
         for attr, value in (("countBy", "5"), ("restart", "newPage"), ("start", "0")):
             lines.set(qn("w:" + attr), value)
         props.insert_element_before(lines, "w:vAlign", "w:sectPrChange")
 
-    footer = doc.sections[0].footer.paragraphs[0]
-    footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    footer.paragraph_format.right_indent = Cm(1)  # asymmetric margins
-    field = OxmlElement("w:fldSimple")
-    field.set(qn("w:instr"), "PAGE \\* Arabic")
-    footer._p.append(field)
-
-
-def _sign_claims(doc, firm):
-    in_claims = False
-    last_claim = None
-    for paragraph in doc.paragraphs:
-        text = paragraph.text.strip()
-        label = text.upper().rstrip(":").strip()
-        if label in _CLAIMS:
-            in_claims = True
-        elif in_claims and label in _ABSTRACT | _DESCRIPTION | {"DRAWINGS"}:
-            break
-        elif in_claims and text:
-            if re.fullmatch(r"SIGNATURE[\s.:_\-]*", label):
-                if paragraph._p.xpath(".//w:drawing | .//w:pict"):
-                    raise ValueError("The claims already contain a signature image. Review the uploaded specification.")
-                paragraph._p.getparent().remove(paragraph._p)
-                break
-            last_claim = paragraph
-    if last_claim is None:
-        raise ValueError("Add a Claims or We Claim heading and at least one claim to place the signature in Form 2.")
-    reg = firm.get("agent_inpa", "")
-    last_claim.paragraph_format.keep_with_next = True
-    paragraph = doc.add_paragraph()
-    last_claim._p.addnext(paragraph._p)
-    paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-    paragraph.paragraph_format.space_before = Pt(6)
-    paragraph.paragraph_format.line_spacing = 1.5
-    paragraph.paragraph_format.keep_together = True
-    add_signature_image(paragraph, firm["signing_agent_signature"])
-    paragraph.add_run(f"\n{firm['agent_name']} ({reg})\nAgent for the Applicant")
-    for run in paragraph.runs:
-        _font(run._r)
-
-
-def append_specification(cover, encoded, title="", signing_firm=None):
-    doc = _open_spec(encoded)
-    _format_body(doc, title)
-    if signing_firm:
-        _sign_claims(doc, signing_firm)
-    _layout(doc)
     # Includes generated list labels, hyperlinks, line numbers and page fields.
     for name in ("Normal", "Footer", "Line Number", "Page Number", "List Number"):
         if name in doc.styles:
@@ -312,9 +278,70 @@ def append_specification(cover, encoded, title="", signing_firm=None):
     for root in roots:
         for props in root.iter(qn("w:rPr")):
             _black(props)
-    # Form 2's template is a self-contained table. Prepend it to keep the
-    # specification's numbering, hyperlinks, drawings, notes and styles intact.
-    table = deepcopy(cover.tables[0]._tbl)
+
+    footer = doc.sections[0].footer.paragraphs[0]
+    footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    footer.paragraph_format.right_indent = Cm(1)  # asymmetric margins
+    field = OxmlElement("w:fldSimple")
+    field.set(qn("w:instr"), "PAGE \\* Arabic")
+    footer._p.append(field)
+
+
+def _sign_claims(doc, firm):
+    signature = firm.get("signing_agent_signature")
+    in_claims = False
+    last_claim = None
+    for paragraph in doc.paragraphs:
+        text = paragraph.text.strip()
+        label = text.upper().rstrip(":").strip()
+        if label in _CLAIMS:
+            in_claims = True
+        elif in_claims and label in _ABSTRACT | _DESCRIPTION | {"DRAWINGS"}:
+            break
+        elif in_claims and text:
+            if label.startswith("SIGNATURE") and not signature:
+                return
+            if re.fullmatch(r"SIGNATURE[\s.:_\-]*", label):
+                if paragraph._p.xpath(".//w:drawing | .//w:pict"):
+                    raise ValueError("The claims already contain a signature image. Review the uploaded specification.")
+                paragraph._p.getparent().remove(paragraph._p)
+                break
+            last_claim = paragraph
+    if last_claim is None:
+        if not signature:
+            return
+        raise ValueError("Add a Claims or We Claim heading and at least one claim to place the signature in Form 2.")
+    reg = firm.get("agent_inpa", "")
+    last_claim.paragraph_format.keep_with_next = True
+    paragraph = doc.add_paragraph()
+    last_claim._p.addnext(paragraph._p)
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    paragraph.paragraph_format.space_before = paragraph.paragraph_format.space_after = Pt(0)
+    paragraph.paragraph_format.line_spacing = 1.5
+    paragraph.paragraph_format.keep_together = True
+    if signature:
+        add_signature_image(paragraph, signature)
+        paragraph.add_run().add_break()
+    registration = f" ({reg})" if reg else ""
+    details = paragraph.add_run(f"{firm['agent_name']}{registration}\nAgent for the Applicant")
+    details.bold = details.font.cs_bold = True
+    for run in paragraph.runs:
+        _font(run._r)
+
+
+def format_standalone_cover(cover):
+    _layout(cover, number_lines=False)
+    table = cover.tables[0]._tbl
+    # The standalone template has a spacer before the table that is omitted
+    # when the cover is prepended to an uploaded specification.
+    previous = table.getprevious()
+    if previous is not None and previous.tag == qn("w:p") and not previous.xpath(
+            ".//w:t | .//w:sectPr | .//w:drawing | .//w:pict"):
+        previous.getparent().remove(previous)
+    _format_cover_table(table, cover)
+
+
+def _format_cover_table(table, doc):
     # The source document may reuse the cover's numbering ID for another list.
     for index, numbering in enumerate(table.xpath(".//w:pPr/w:numPr"), 1):
         props = numbering.getparent()
@@ -338,6 +365,18 @@ def append_specification(cover, encoded, title="", signing_firm=None):
         fmt.line_spacing = 1.5
     for run in table.iter(qn("w:r")):
         _font(run)
+
+
+def append_specification(cover, encoded, title="", signing_firm=None):
+    doc = _open_spec(encoded)
+    _format_body(doc, title)
+    if signing_firm:
+        _sign_claims(doc, signing_firm)
+    _layout(doc)
+    # Form 2's template is a self-contained table. Prepend it to keep the
+    # specification's numbering, hyperlinks, drawings, notes and styles intact.
+    table = deepcopy(cover.tables[0]._tbl)
+    _format_cover_table(table, doc)
     body = doc.element.body
     body.insert(0, table)
     if body[1].tag == qn("w:p"):

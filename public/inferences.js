@@ -1,3 +1,4 @@
+import aliases from "./country-aliases.json" with { type: "json" };
 /* Suggestions belong to the review copy, never to the underlying source data. */
 export const ReviewInferences = (() => {
   "use strict";
@@ -29,11 +30,16 @@ export const ReviewInferences = (() => {
 
   const byName = new Map(codes.map(code => [regions.of(code).toLowerCase(), code]));
   function countryCode(value) {
-    const key = String(value || "").trim().replace(/\./g, "").toLowerCase();
-    const aliases = { "united states of america": "US", usa: "US", uk: "GB", uae: "AE",
-      "people's republic of china": "CN", "republic of korea": "KR", "viet nam": "VN",
-      turkey: "TR", indian: "IN", chinese: "CN", german: "DE", american: "US", british: "GB" };
-    return byName.get(key) || aliases[key] || (key.length === 2 ? key.toUpperCase() : value);
+    const key = String(value || "").trim().replace(/’/g, "'").replace(/\./g, "").toLowerCase();
+    return byName.get(key) || (Object.hasOwn(aliases, key) && aliases[key]) || (key.length === 2 ? key.toUpperCase() : value);
+  }
+
+  function samePeople(applicants, inventors) {
+    const names = people => people.map(p => (p.name || "").toLowerCase()
+      .replace(/[.,]/g, " ").trim().split(/\s+/).sort().join(" ")).sort();
+    const a = names(applicants), b = names(inventors);
+    if (!a.length || !b.length || a.includes("") || b.includes("")) return null;
+    return a.length === b.length && a.every((name, i) => name === b[i]);
   }
 
   function priority(data) {
@@ -63,5 +69,5 @@ export const ReviewInferences = (() => {
     }
     return result;
   }
-  return { suggest, addressCountry, countryCode, priority };
+  return { suggest, samePeople, addressCountry, countryCode, priority };
 })();

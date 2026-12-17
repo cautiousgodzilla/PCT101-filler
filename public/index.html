@@ -131,12 +131,17 @@
         <legend>Filing and publication details</legend>
         <div class="grid g2">
           <div class="field"><label>WO publication number (Form 3)</label><input type="text" id="international_publication_no" /></div>
-          <div class="field"><label>WO publication date</label><input type="text" id="publication_date" placeholder="DD/MM/YYYY" /></div>
+          <div class="field"><label for="publication_date">PCT / WO publication date (Form 3)</label><input type="text" id="publication_date" placeholder="DD/MM/YYYY" /><small>Enter manually if it was not extracted. Included in the Form 3 annexure.</small></div>
         </div>
         <div class="field"><label>Indian publication date under section 11A (Form 18)</label><input id="india_publication_date" type="text" placeholder="DD/MM/YYYY" /></div>
         <div class="grid g2">
           <div class="field"><label>National-phase application number (if allotted)</label><input type="text" id="application_number" placeholder="Only the first six digits appear in the forms" /></div>
-          <div class="field"><label>Date the forms are signed / filed</label><input type="text" id="filing_date" placeholder="defaults to today" /></div>
+          <div class="field"><label>Indian filing date</label><input type="text" id="filing_date" placeholder="defaults to today" /></div>
+        </div>
+        <div class="grid g3">
+          <div class="field"><label for="signing_date">Signing date</label><input type="text" id="signing_date" placeholder="Same as filing date" /></div>
+          <div class="field"><label for="firm_mobile">Service mobile (Forms 1 and 18)</label><input type="tel" id="firm_mobile" placeholder="Defaults to firm or agent mobile" /></div>
+          <div class="field"><label for="form18_fax">Form 18 fax</label><input type="tel" id="form18_fax" placeholder="Defaults to firm fax" /></div>
         </div>
       </fieldset>
 

@@ -21,6 +21,85 @@ def document_text(form, data):
 
 
 class FormFieldTests(unittest.TestCase):
+    def test_priority_both_lines_follow_complete_claim(self):
+        priority = dict(country="SE", application_number="2430369-5", filing_date="11/07/2024")
+        for details, complete in ((priority, True), ({}, False), (dict(priority, filing_date="-"), False)):
+            doc = Document(BytesIO(fill_form("1", dict(priority_details=details))))
+            declarations = [p for p in doc.element.xpath(".//w:p")
+                            if any(k in "".join(p.xpath(".//w:t/text()")) for k in
+                                   ("given in Paragraph-8", "claim the priority from the above"))]
+            self.assertEqual(len(declarations), 2)
+            example = "There is no lawful ground" if complete else "I am/we are the true"
+            reference = next(p for p in doc.element.xpath(".//w:p")
+                             if "".join(p.xpath(".//w:t/text()")).startswith(example))
+            expected = reference.xpath("./w:pPr/w:numPr/w:numId/@w:val")
+            self.assertTrue(expected)
+            for p in declarations:
+                self.assertNotIn("☑", "".join(p.xpath(".//w:t/text()")))
+                self.assertEqual(p.xpath("./w:pPr/w:numPr/w:numId/@w:val"), expected)
+
+    def test_service_contact_and_roster_pagination(self):
+        agents = [dict(name=f"Agent {i}", inpa=str(9000+i), mobile=f"111{i}") for i in range(28)]
+        firm = dict(agents=agents, agent_mobile="1110", firm_email="a@example.org, b@example.org")
+        with patch("api._forms._resolve_firm", return_value=firm):
+            data = dict(firm_mobile="2222", form18_fax="3333", applicants=[dict(name="Demo")])
+            doc = Document(BytesIO(fill_form("1", data)))
+            text = doc.element.xpath(".//w:t/text()")
+            self.assertEqual(text.count("2222"), 2)
+            self.assertEqual(text.count("1110"), 1)
+            self.assertEqual("\n".join(text).count("a@example.org"), 2)
+            self.assertEqual("\n".join(text).count("b@example.org"), 1)
+            for agent in agents:
+                row = next(r for r in doc.element.xpath(".//w:tr") if agent["inpa"] in r.xpath(".//w:t/text()"))
+                for i in range(3):
+                    self.assertTrue(row.xpath("./w:trPr/w:cantSplit"))
+                    self.assertEqual(bool(row.xpath(".//w:keepNext[@w:val='0']")), i == 2)
+                    row = row.getnext()
+            self.assertIn("1110, 2222", document_text("18", data))
+            self.assertIn("Fax No. 3333", document_text("18", data))
+            self.assertNotIn("1110, 1110", document_text("18", dict(firm_mobile="1110")))
+
+    def test_multi_applicant_addresses_and_country_adjectives(self):
+        people = [dict(name="Alpha", address="Street 1, Sweden.", nationality="Swedish"),
+                  dict(name="Beta", address="Street 2, Singapore", nationality="Singaporean")]
+        for num in ("1", "2", "3", "5", "18"):
+            text = document_text(num, dict(applicants=people))
+            for name, address in [("Alpha", "Street 1, Sweden."), ("Beta", "Street 2, Singapore.")]:
+                if num == "3":
+                    address = address.rstrip(".")
+                self.assertLess(text.index(name), text.index(address))
+                self.assertEqual(text.count(address), 1)
+                self.assertNotIn(address + ".", text)
+            if num in ("1", "2", "18"):
+                self.assertIn("SE", text)
+                self.assertIn("SG", text)
+                self.assertNotIn("Swedish", text)
+                self.assertNotIn("Singaporean", text)
+            if num == "3":
+                self.assertEqual(text.count(", hereby declare:"), 1)
+
+    def test_publication_status_without_a_wo_number(self):
+        for date, status in (("13/10/2022", "Published"), ("-", "Filed"), ("", "Filed")):
+            text = document_text("3", dict(international_application_no="PCT/SG2022/050013",
+                                           publication_date=date, international_publication_no="-"))
+            self.assertIn("Application " + status, text)
+            if status == "Published":
+                self.assertIn("13 October 2022", text)
+                self.assertNotIn("13 October 2022 / -", text)
+
+    def test_signing_date_is_independent_of_filing(self):
+        for key in ("signing_date", "date"):
+            data = dict(filing_date="17/07/2026", **{key: "06/07/2026"})
+            for num in ("1", "3", "5", "18"):
+                text = document_text(num, data)
+                self.assertIn("06th day of July, 2026", text)
+                if num in ("18", "3"):
+                    self.assertIn("17/07/2026", text)
+                if num == "3":
+                    self.assertIn("17 July 2026", text)
+                if num == "5":
+                    self.assertIn("17th July, 2026", text)
+
     def test_blank_application_number_uses_current_indian_year(self):
         instant = datetime(2026, 12, 31, 19, 0, tzinfo=timezone.utc)
         with patch("api._forms.datetime", wraps=datetime) as clock:
@@ -53,7 +132,7 @@ class FormFieldTests(unittest.TestCase):
         for form in ("1", "2", "3", "5"):
             with self.subTest(form=form):
                 visible = document_text(form, data)
-                self.assertIn("10 Sample Road, India.", visible)
+                self.assertIn("10 Sample Road, India" + ("," if form == "3" else "."), visible.replace("\n", ""))
                 self.assertNotIn("India..", visible)
         doc = Document(BytesIO(fill_form("5", data)))
         for value in ("IN", "20 Sample Road, India."):
@@ -106,6 +185,27 @@ class FormFieldTests(unittest.TestCase):
                 reviewed = Document(BytesIO(fill_form(form, flagged)))
                 self.assertEqual(reviewed.element.xml, normal.element.xml)
                 self.assertIn("Example Limited", " ".join(reviewed.element.xpath(".//w:t/text()")))
+
+
+class SharedRosterTests(unittest.TestCase):
+    def test_shared_domains_use_latest_roster_and_reject_similar_domains(self):
+        from api import _forms
+        domains = ["first.example", "partner.example"]
+        config = {"firms": [{"domains": domains, "agents": [{"name": "Initial"}]}]}
+        aliases = [{"domain": domain, "firm_id": "shared"} for domain in domains]
+        bundle = {"firm": {"id": "shared"}, "agents": [{"name": "Updated"}]}
+        with (patch.object(_forms, "_load_firm_config", return_value=config),
+              patch.object(_db, "is_configured", return_value=True),
+              patch.object(_db, "_rest", return_value=aliases),
+              patch.object(_db, "_firm_bundle", return_value=bundle) as lookup):
+            for domain in domains:
+                email = "member@" + domain.upper()
+                self.assertEqual(_forms._resolve_firm(email)["agents"][0]["name"], "Updated")
+                lookup.assert_called_with("shared")
+                self.assertEqual(_forms._firm_profile_for_email(email), config["firms"][0])
+            for domain in ("first.example.unrelated", "notfirst.example", "partner"):
+                self.assertIsNone(_forms._firm_profile_for_email("member@" + domain))
+                self.assertIsNone(_db._firm_id_for_domain(domain))
 
 
 class SignatureTests(unittest.TestCase):
@@ -196,9 +296,45 @@ class SignatureTests(unittest.TestCase):
                     self.assertEqual(len(unsigned.inline_shapes), 0)
                     self.assertEqual(len(signed.inline_shapes), count)
                     if form == "2":
+                        bare = Document(BytesIO(fill_form("2", {})))
+                        self.assertEqual(bare.tables[0]._tbl.xpath("./w:tblGrid/w:gridCol/@w:w"),
+                                         signed.tables[0]._tbl.xpath("./w:tblGrid/w:gridCol/@w:w"))
+                        self.assertFalse(bare.element.xpath(".//w:lnNumType"))
+                        self.assertEqual(bare.element.body[0].tag, bare.tables[0]._tbl.tag)
+                        self.assertEqual(bare.styles["Normal"].font.size, signed.styles["Normal"].font.size)
+                        self.assertAlmostEqual(bare.sections[0].left_margin.cm, 4, places=2)
+                        self.assertIn("Sample Agent (INPA-9999)", "\n".join(p.text for p in unsigned.paragraphs))
+                        self.assertFalse(any("image" in r.reltype for r in unsigned.part.rels.values()))
                         paragraphs = signed.paragraphs
                         index = next(i for i, p in enumerate(paragraphs) if "A test sensor" in p.text)
                         self.assertIn("Sample Agent", paragraphs[index + 1].text)
+
+    def test_form3_opening_weight_and_signature_order(self):
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        firm = dict(agent_name="Sample Agent", agent_inpa="9999",
+                    firm_name="Test Firm", signing_agent_signature=self.signature())
+        data = dict(applicants=[dict(name="Example AB", address="1 Street, Sweden.")],
+                    filing_date="17/12/2026", application_number="202617123456")
+        with patch("api._forms._resolve_firm", return_value=firm):
+            for signed in (False, True):
+                doc = Document(BytesIO(fill_form("3", dict(data, include_signature=signed))))
+                text = "".join(doc.element.xpath(".//w:t/text()"))
+                self.assertIn("I/We Example AB of the address 1 Street, Sweden, hereby declare:", text)
+                for value in ("Example AB", "1 Street, Sweden", "202617_______", "17/12/2026"):
+                    run = next(r for r in doc.element.xpath(".//w:r") if r.xpath("./w:t/text()") == [value])
+                    self.assertTrue(run.xpath("./w:rPr/w:b[not(@w:val) or @w:val='1']"))
+                for p in doc.element.xpath(".//w:p"):
+                    t = "".join(p.xpath(".//w:t/text()")).strip()
+                    if t in ("Sample Agent", "(INPA-9999)", "Test Firm", "Signature") or t.lower().startswith(
+                            ("agent for the applicant", "(digitally signed")):
+                        self.assertEqual(p.xpath("./w:pPr/w:jc/@w:val"), ["left"])
+                    if t.lower().startswith("(digitally signed"):
+                        following = p.getnext()
+                        if signed:
+                            self.assertTrue(following.xpath(".//w:drawing"))
+                            following = following.getnext()
+                        self.assertEqual("".join(following.xpath(".//w:t/text()")), "Signature")
+                self.assertEqual(len(doc.inline_shapes), 2 if signed else 0)
 
     def test_request_cannot_supply_a_signature_image_or_override_the_signer(self):
         with patch("api._forms._resolve_firm", return_value={}):
@@ -215,10 +351,10 @@ class BenchmarkFormatTests(unittest.TestCase):
         details = dict(country="SE", application_number="1234-5", filing_date="2024-07-11",
                        applicant_name="Original applicant", title="Earlier title", ipc="B01")
         text = document_text("1", dict(priority_details=details))
-        for v in ("Original applicant", "Earlier title", "B01", "11 July 2024", "☑",
+        for v in ("Original applicant", "Earlier title", "B01", "11 July 2024",
                   "Other than Natural Person (", "Others ("):
             self.assertIn(v, text)
-        self.assertIn("☒", document_text("1", {}))
+        self.assertNotIn("☑", text)
         for cat in ("Natural Person", "Other than Natural Person", "Educational Institution", "Startup", "Small Entity"):
             doc = Document(BytesIO(fill_form("1", dict(category_of_applicant=cat))))
             checked = ["".join(p.xpath(".//w:t/text()")).split(" (")[0] for p in doc.element.xpath(".//w:p")
@@ -242,7 +378,7 @@ class BenchmarkFormatTests(unittest.TestCase):
             text = document_text("5", dict(data, inventors=people*count))
             self.assertIn("CN", text)
             self.assertNotIn("China", text)
-            self.assertRegex(text, r"Dated [^\n]+ " + verb + r"\b")
+            self.assertRegex(text.replace("\n", " "), r"Dated\s+[^\n]+\s+" + verb + r"\b")
 
     def test_form18_is_clean_and_has_independent_publication_date(self):
         data = dict(applicants=[dict(name="Alpha", nationality="China", address="Road 1"),
@@ -255,6 +391,32 @@ class BenchmarkFormatTests(unittest.TestCase):
             self.assertIn(value, text)
         for value in ("WYOMING", "1325", "February 2024", "{person"):
             self.assertNotIn(value, text)
+
+    def test_form18_bold_fields_and_independent_dates(self):
+        from docx.text.run import Run
+        data = dict(applicants=[dict(name="Alpha Test AB", nationality="SE", address="1 Example Road")],
+                    application_number="202617123456", filing_date="17/07/2026",
+                    signing_date="06/07/2026", title_of_invention="EXAMPLE SENSOR",
+                    firm_name="Sample IP Firm", firm_address="2 Example Road")
+        doc = Document(BytesIO(fill_form("18", data)))
+        for value in ("Alpha Test AB", "202617_______", "17/07/2026", "EXAMPLE SENSOR",
+                      "Sample IP Firm", "2 Example Road.", "06th day of July, 2026"):
+            runs = [r for r in doc.element.xpath(".//w:r") if r.xpath("./w:t/text()") == [value]]
+            self.assertTrue(runs, value)
+            self.assertTrue(all(Run(r, doc).bold for r in runs), value)
+        self.assertNotIn("202617123456", "".join(doc.element.xpath(".//w:t/text()")))
+
+    def test_form5_application_number_and_filing_date_are_bold(self):
+        from docx.text.run import Run
+        data = dict(application_number="202617123456", filing_date="17/07/2026",
+                    inventors=[dict(name="Example", nationality="SE", address="1 Example Road")])
+        doc = Document(BytesIO(fill_form("5", data)))
+        for value in ("202617_______", "17th July, 2026"):
+            run = next(r for r in doc.element.xpath(".//w:r") if r.xpath("./w:t/text()") == [value])
+            self.assertTrue(Run(run, doc).bold, value)
+        for value in ("SE", "1 Example Road."):
+            run = next(r for r in doc.element.xpath(".//w:r") if r.xpath("./w:t/text()") == [value])
+            self.assertFalse(Run(run, doc).bold, value)
 
     def test_compact_international_number(self):
         from api._ro101 import parse_request
@@ -281,4 +443,31 @@ class BenchmarkFormatTests(unittest.TestCase):
         self.assertIn("No number.", texts)
         self.assertEqual(texts[-3:], ["ABSTRACT", "Sensor", "A pH sensor."])
         self.assertEqual(texts[texts.index("1. A sensor.") + 1], "")
-        self.assertIn("INPA-9999", texts[texts.index("2. The sensor of claim 1.") + 1])
+        signer = doc.paragraphs[texts.index("2. The sensor of claim 1.") + 1]
+        self.assertIn("INPA-9999", signer.text)
+        self.assertTrue(next(r for r in signer.runs if "Agent for the Applicant" in r.text).bold)
+
+    def test_form2_preamble_abstract_spacing_and_applicant(self):
+        src = Document()
+        for text in ("Description", "Example", "CLAIMS", "1. A sensor.", "ABSTRACT", "",
+                     "Sensor", "", "A pH sensor."):
+            src.add_paragraph(text)
+        buf = BytesIO()
+        src.save(buf)
+        data = dict(title_of_invention="Sensor", applicants=[dict(name="Example AB", nationality="SE",
+                                                                  address="Uppsala, Sweden")])
+        for attached in (False, True):
+            if attached:
+                data["specification"] = base64.b64encode(buf.getvalue()).decode()
+            doc = Document(BytesIO(fill_form("2", data)))
+            rows = doc.tables[0].rows
+            self.assertEqual([c.text.strip() for c in rows[4].cells], ["Example AB", "SE", "Uppsala, Sweden."])
+            preamble = rows[-1].cells[0].paragraphs
+            self.assertEqual([p.text for p in preamble[:2]], ["", "COMPLETE SPECIFICATION"])
+            self.assertTrue(preamble[2].text.startswith("The following specification"))
+            self.assertEqual(rows[0].cells[0].paragraphs[0].text, "FORM 2")
+            if attached:
+                self.assertEqual([p.text for p in doc.paragraphs[-3:]], ["ABSTRACT", "Sensor", "A pH sensor."])
+                for p in doc.paragraphs:
+                    self.assertEqual(p.paragraph_format.space_before, 0)
+                    self.assertEqual(p.paragraph_format.space_after, 0)

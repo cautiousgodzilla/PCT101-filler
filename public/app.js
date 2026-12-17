@@ -77,7 +77,7 @@ import { ReviewInferences } from "./inferences.js";
     })) flag(block.querySelector(selector), p._inferred?.[field]);
     block.querySelector(".rm").addEventListener("click", () => {
       block.remove();
-      reviewCount();
+      suggestIdentity();
     });
     return block;
   }
@@ -89,8 +89,8 @@ import { ReviewInferences } from "./inferences.js";
   function collectPeople(containerId) {
     return Array.from($(containerId).querySelectorAll(".row-block")).map((b) => ({
       name: b.querySelector(".f-name").value.trim(),
-      nationality: b.querySelector(".f-nationality").value.trim(),
-      country_of_residence: b.querySelector(".f-country").value.trim(),
+      nationality: ReviewInferences.countryCode(b.querySelector(".f-nationality").value.trim()),
+      country_of_residence: ReviewInferences.countryCode(b.querySelector(".f-country").value.trim()),
       address: b.querySelector(".f-address").value.trim(),
     })).filter((p) => p.name || p.address);
   }
@@ -113,7 +113,6 @@ import { ReviewInferences } from "./inferences.js";
     $("pr_title").value = pr.title || "";
     $("pr_ipc").value = pr.ipc || "";
     $("category_of_applicant").value = d.category_of_applicant || "Other than Natural Person";
-    suggestIdentity();
     if (d.application_number) $("application_number").value = d.application_number;
     if (d.filing_date) $("filing_date").value = d.filing_date;
     ["description_pages", "claims_pages_listed", "abstract_pages_listed", "drawings_pages_listed"].forEach((k) => {
@@ -133,17 +132,25 @@ import { ReviewInferences } from "./inferences.js";
     (d.applicants && d.applicants.length ? d.applicants : [{}]).forEach((a) => addPerson("applicant", a));
     $("inventors").innerHTML = "";
     (d.inventors && d.inventors.length ? d.inventors : [{}]).forEach((i) => addPerson("inventor", ReviewInferences.suggest(i)));
-    reviewCount();
-
+    suggestIdentity();
   }
 
   function suggestIdentity() {
     const natural = $("category_of_applicant").value === "Natural Person";
-    $("inventors_same").value = natural ? "yes" : "no";
-    flag($("inventors_same"), "Based on applicant category. Verify all names match before choosing Yes");
+    const same = ReviewInferences.samePeople(collectPeople("applicants"), collectPeople("inventors"));
+    $("inventors_same").value = natural && same !== false ? "yes" : "no";
+    flag($("inventors_same"), natural && same === false
+      ? "Applicant and inventor names differ. Check the names and this selection"
+      : "Based on applicant category. Verify all names match before choosing Yes");
     reviewCount();
   }
   $("category_of_applicant").addEventListener("change", suggestIdentity);
+  $("reviewForm").addEventListener("change", event => {
+    if (event.target.matches(".f-name")) suggestIdentity();
+    if (event.target.matches(".f-nationality, .f-country")) {
+      event.target.value = ReviewInferences.countryCode(event.target.value);
+    }
+  });
 
   function collectForm() {
     const num = (id) => $(id).value.trim() === "" ? "" : parseInt($(id).value, 10);
@@ -160,6 +167,9 @@ import { ReviewInferences } from "./inferences.js";
       india_publication_date: $("india_publication_date").value.trim(),
       application_number: $("application_number").value.trim(),
       filing_date: $("filing_date").value.trim(),
+      signing_date: $("signing_date").value.trim(),
+      firm_mobile: $("firm_mobile").value.trim(),
+      form18_fax: $("form18_fax").value.trim(),
       priority_details: {
         country: $("pr_country").value.trim(),
         application_number: $("pr_application_number").value.trim(),
@@ -400,6 +410,14 @@ import { ReviewInferences } from "./inferences.js";
     $("btnGenerate").disabled = true;
     try {
       const payload = collectForm();
+      for (const person of [...payload.applicants, ...payload.inventors]) {
+        for (const key of ["nationality", "country_of_residence"]) {
+          if (person[key] && !/^[A-Z]{2}$/.test(person[key])) {
+            throw new Error("Check " + key.replaceAll("_", " ") + " for " + (person.name || "this person") +
+              ". Enter a two-letter country code or leave it blank for review.");
+          }
+        }
+      }
       payload.include_signature = $("include_signature").checked;
       if (!payload.forms.length) throw new Error("Select at least one form to generate.");
       const spec = $("specification").files[0];

@@ -25,7 +25,7 @@ from _extract import extract_patent_data         # noqa: E402
 import _auth                                      # noqa: E402
 
 PORT = int(os.environ.get("PORT", "8000"))
-STATIC = {".html": "text/html", ".js": "application/javascript", ".css": "text/css"}
+STATIC = {".json": "application/json", ".html": "text/html", ".js": "application/javascript", ".css": "text/css"}
 
 
 class Handler(BaseHTTPRequestHandler):

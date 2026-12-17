@@ -5,7 +5,7 @@
       "runtime": "@vercel/python@4.3.1",
       "memory": 1024,
       "maxDuration": 60,
-      "includeFiles": "templates/**"
+      "includeFiles": "{templates/**,public/country-aliases.json,api/countries.json}"
     },
     "api/scrape.js": {
       "memory": 1024,

@@ -37,3 +37,19 @@ test("only missing priority values are suggested when there is a priority claim"
   assert.equal(ReviewInferences.countryCode("China"), "CN");
   assert.equal(ReviewInferences.countryCode("Sweden"), "SE");
 });
+
+test("country adjectives map to codes without guessing ambiguous nationalities", () => {
+  for (const [source, expected] of Object.entries({
+    Swedish: "SE", Singaporean: "SG", Spanish: "ES", Brazilian: "BR", Korean: "Korean", "South Korean": "KR"
+  })) assert.equal(ReviewInferences.countryCode(source), expected);
+});
+
+test("identity compares both lists, allowing name and list order to differ", () => {
+  const people = (...names) => names.map(name => ({name}));
+  const compare = ReviewInferences.samePeople;
+  assert.equal(compare(people("Ali Test"), people("TEST, Ali")), true);
+  assert.equal(compare(people("A", "B"), people("B", "A")), true);
+  assert.equal(compare(people("A", "B"), people("B")), false);
+  assert.equal(compare(people("A"), people("B")), false);
+  assert.equal(compare([], people("A")), null);
+});

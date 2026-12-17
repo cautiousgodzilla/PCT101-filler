@@ -54,7 +54,11 @@ git push
    python seed_firm.py        # reads the git-ignored firm_config.json
    ```
    Verified users whose full email domain matches a row in `firm_domains` can
-   edit it at `/profile.html`. Add a row for each firm email domain.
+   edit it at `/profile.html`. For a shared roster, map every full email domain
+   to the same firm ID. Use the complete domain in the private configuration
+   as well. Bare names and partial matches do not grant access.
+   Run the seed only for initial setup. Running it again replaces member edits.
+   For an existing firm, connect additional domains to its existing ID instead.
    (If you skip the DB, set
    `FIRM_CONFIG_JSON` instead — see step 4.)
 
