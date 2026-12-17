@@ -42,6 +42,14 @@ export const ReviewInferences = (() => {
     return a.length === b.length && a.every((name, i) => name === b[i]);
   }
 
+  function annotation(reason, original, hasRequest) {
+    const label = original ? (reason ? "Translated and inferred. " : "Translated. ") : "Inferred. ";
+    let message = original ? "English translation. Original source text: " + original + ". Verify the wording. " : "";
+    if (reason) message += reason.replace(/[. ]+$/, "") + ". " +
+      (hasRequest ? "Not stated explicitly in the RO/101." : "No explicit value found in the source.");
+    return { label, message };
+  }
+
   function priority(data) {
     const source = data.priority_details || {};
     const result = { ...source, _inferred: { ...source._inferred } };
@@ -69,5 +77,5 @@ export const ReviewInferences = (() => {
     }
     return result;
   }
-  return { suggest, samePeople, addressCountry, countryCode, priority };
+  return { annotation, suggest, samePeople, addressCountry, countryCode, priority };
 })();

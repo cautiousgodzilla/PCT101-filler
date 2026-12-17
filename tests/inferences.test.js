@@ -53,3 +53,13 @@ test("identity compares both lists, allowing name and list order to differ", () 
   assert.equal(compare(people("A"), people("B")), false);
   assert.equal(compare([], people("A")), null);
 });
+
+test("translations display their original text without claiming the source is absent", () => {
+  const note = ReviewInferences.annotation("", "用于无线通信的方法和装置", true);
+  assert.equal(note.label, "Translated. ");
+  assert.ok(note.message.includes("Original source text: 用于无线通信的方法和装置"));
+  assert.ok(!note.message.includes("Not stated explicitly"));
+  const both = ReviewInferences.annotation("Copied priority title", "原始标题", true);
+  assert.equal(both.label, "Translated and inferred. ");
+  assert.ok(both.message.includes("Copied priority title"));
+});

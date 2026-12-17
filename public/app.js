@@ -11,7 +11,7 @@ import { ReviewInferences } from "./inferences.js";
     const count = $("reviewForm").querySelectorAll(".inferred").length;
     const summary = $("inferenceSummary");
     summary.classList.toggle("hidden", !count);
-    summary.textContent = count ? `${count} inferred ${count === 1 ? "value" : "values"} highlighted. Verify or edit each suggestion before generating. An address alone does not establish nationality or residence.` : "";
+    summary.textContent = count ? `${count} inferred or translated ${count === 1 ? "value" : "values"} highlighted. Verify or edit each suggestion before generating. An address alone does not establish nationality or residence.` : "";
     return count;
   }
 
@@ -21,16 +21,16 @@ import { ReviewInferences } from "./inferences.js";
     input.parentElement.querySelector(".inference-note")?.remove();
   }
 
-  function flag(input, reason) {
+  function flag(input, reason, original) {
     clearSuggestion(input);
-    if (!reason || !input.value) return;
+    if ((!reason && !original) || !input.value) return;
     const note = document.createElement("span");
     note.id = "inference-" + (++nextNoteId);
     note.className = "inference-note";
     const label = document.createElement("strong");
-    label.textContent = "Inferred. ";
-    note.append(label, reason.replace(/[. ]+$/, "") + ". ",
-      hasRequest ? "Not stated explicitly in the RO/101." : "No explicit value found in the source.");
+    const annotation = ReviewInferences.annotation(reason, original, hasRequest);
+    label.textContent = annotation.label;
+    note.append(label, annotation.message);
     const confirm = document.createElement("button");
     confirm.type = "button";
     confirm.textContent = "Verified";
@@ -74,7 +74,7 @@ import { ReviewInferences } from "./inferences.js";
     block.querySelector(".f-address").value = p.address || "";
     for (const [field, selector] of Object.entries({
       name: ".f-name", nationality: ".f-nationality", country_of_residence: ".f-country", address: ".f-address"
-    })) flag(block.querySelector(selector), p._inferred?.[field]);
+    })) flag(block.querySelector(selector), p._inferred?.[field], p._translated?.[field]);
     block.querySelector(".rm").addEventListener("click", () => {
       block.remove();
       suggestIdentity();
@@ -103,7 +103,7 @@ import { ReviewInferences } from "./inferences.js";
     $("international_filing_date").value = d.international_filing_date || "";
     for (const key of ["international_publication_no", "publication_date", "india_publication_date", "claims_count", "drawings_count"]) {
       $(key).value = d[key] ?? "";
-      flag($(key), d._inferred?.[key]);
+      flag($(key), d._inferred?.[key], d._translated?.[key]);
     }
     const pr = ReviewInferences.priority(d);
     $("pr_country").value = pr.country || "";
@@ -117,13 +117,13 @@ import { ReviewInferences } from "./inferences.js";
     if (d.filing_date) $("filing_date").value = d.filing_date;
     ["description_pages", "claims_pages_listed", "abstract_pages_listed", "drawings_pages_listed"].forEach((k) => {
       $(k).value = d[k] ?? "";
-      flag($(k), d._inferred?.[k]);
+      flag($(k), d._inferred?.[k], d._translated?.[k]);
     });
     for (const key of ["title_of_invention", "international_application_no", "international_filing_date", "application_number", "filing_date"]) {
-      flag($(key), d._inferred?.[key]);
+      flag($(key), d._inferred?.[key], d._translated?.[key]);
     }
     for (const key of ["country", "application_number", "filing_date", "applicant_name", "title", "ipc"]) {
-      flag($("pr_" + key), pr._inferred?.[key]);
+      flag($("pr_" + key), pr._inferred?.[key], pr._translated?.[key]);
     }
     flag($("category_of_applicant"), d.category_of_applicant
       ? d._inferred?.category_of_applicant : "Default applicant category");
@@ -401,7 +401,7 @@ import { ReviewInferences } from "./inferences.js";
   $("reviewForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const count = reviewCount();
-    if (count && !window.confirm(`${count} inferred ${count === 1 ? "value remains" : "values remain"} unverified. Generated forms will use these values without highlighting. Continue?`)) {
+    if (count && !window.confirm(`${count} inferred or translated ${count === 1 ? "value remains" : "values remain"} unverified. Generated forms will use these values without highlighting. Continue?`)) {
       $("reviewForm").querySelector(".inferred").focus();
       return;
     }

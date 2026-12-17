@@ -140,6 +140,15 @@ Rules — follow precisely:
    object as the field, including inside individual people and priority_details.
    Include category_of_applicant when classification is based on the name.
    Do not fill unknown nationalities or residence. Leave these for review.
+10. Return all textual form fields in English. In bilingual records prefer the
+    English name, transliteration and address PRINTED in the same source.
+    Where no English wording is printed, translate titles and other text into
+    English and transliterate personal names. Do not translate application
+    identifiers or invent an official company name. For EACH translated or
+    transliterated field include "_translated": {"field_name": "original source text"}
+    in the SAME object as that field. Use this inside people and priority_details
+    as needed. English wording already printed in the source is not a translation.
+    Translation never establishes nationality or residence. Preserve empty values.
 """
 
 
@@ -572,14 +581,28 @@ def _merge_fields(base, extra, fields):
     out = dict(base)
     reasons = dict(base.get("_inferred") or {})
     incoming = extra.get("_inferred") or {}
+    translated = dict(base.get("_translated") or {})
+    incoming_translated = extra.get("_translated") or {}
     for field in fields:
-        if not extra.get(field) or (base.get(field) and (field not in reasons or field in incoming)):
+        replaces_original = bool(base.get(field) and incoming_translated.get(field) == base[field])
+        if (not extra.get(field) or extra[field] == translated.get(field)
+                or (base.get(field) and not replaces_original
+                    and ((field not in reasons and field not in translated)
+                         or field in incoming or field in incoming_translated))):
             continue
         out[field] = extra[field]
         if incoming.get(field):
             reasons[field] = incoming[field]
         else:
             reasons.pop(field, None)
+        if incoming_translated.get(field):
+            translated[field] = incoming_translated[field]
+        else:
+            translated.pop(field, None)
+    if translated:
+        out["_translated"] = translated
+    else:
+        out.pop("_translated", None)
     if reasons:
         out["_inferred"] = reasons
     else:
@@ -596,14 +619,21 @@ def _merge_people(base: list, extra: list) -> list:
     by_key = {_name_key(p.get("name", "")): p for p in base if p.get("name")}
     for ep in extra:
         k = _name_key(ep.get("name", ""))
-        target = by_key.get(k)
-        if target:
+        original = (ep.get("_translated") or {}).get("name")
+        target = next((p for p in base if (original and p.get("name") == original)
+                       or (ep.get("name") and (p.get("name") == ep["name"]
+                           or (p.get("_translated") or {}).get("name") == ep["name"]))), None)
+        if target is None and k:
+            target = by_key.get(k)
+        if target is not None:
             updated = _merge_fields(target, ep, ("name", "nationality", "country_of_residence", "address"))
             target.clear()
             target.update(updated)
-    for ep in extra:
-        if _name_key(ep.get("name", "")) not in by_key:
+            by_key[k] = target
+        else:
             base.append(ep)
+            if k:
+                by_key[k] = ep
     return base
 
 
@@ -648,6 +678,11 @@ def _post_process(data: dict) -> dict:
     data.setdefault("inventors", [])
     pr = data.setdefault("priority_details", {})
     for obj in [data, pr, *data["applicants"], *data["inventors"]]:
+        translations = obj.pop("_translated", None)
+        if isinstance(translations, dict):
+            obj["_translated"] = {k: v.strip()[:1000] for k, v in translations.items()
+                                  if isinstance(obj.get(k), str) and obj[k].strip()
+                                  and isinstance(v, str) and v.strip() and v.strip() != obj[k].strip()}
         reasons = obj.pop("_inferred", None)
         if isinstance(reasons, dict):
             obj["_inferred"] = {k: v.strip()[:140] for k, v in reasons.items()

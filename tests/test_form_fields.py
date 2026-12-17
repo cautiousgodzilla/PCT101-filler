@@ -374,6 +374,11 @@ class BenchmarkFormatTests(unittest.TestCase):
         name = next(r for r in doc.element.xpath(".//w:r") if "".join(r.xpath("./w:t/text()")) == "Test applicant")
         self.assertTrue(name.xpath("./w:rPr/w:b"))
         self.assertEqual(doc.tables[-1]._tbl.xpath("./w:tblPr/w:jc/@w:val"), ["center"])
+        for row in doc.tables[-1].rows:
+            for cell in row.cells:
+                self.assertEqual(cell._tc.xpath("./w:tcPr/w:vAlign/@w:val"), ["center"])
+                self.assertTrue(all(p.alignment == 1 for p in cell.paragraphs))
+                self.assertTrue(all(p.text.strip() for p in cell.paragraphs))
         for count, verb in ((1, "is"), (2, "are")):
             text = document_text("5", dict(data, inventors=people*count))
             self.assertIn("CN", text)

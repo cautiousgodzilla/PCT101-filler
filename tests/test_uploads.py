@@ -36,6 +36,39 @@ class UploadTests(unittest.TestCase):
             for item in (merged, merged["priority_details"], merged["applicants"][0]):
                 self.assertNotIn("_inferred", item)
 
+    def test_translation_provenance_survives_merges_without_duplicating_people(self):
+        original = dict(title_of_invention="测试", applicants=[dict(name="原名", address="原地址")])
+        english = dict(title_of_invention="Test", _translated={"title_of_invention": "测试"},
+                       applicants=[dict(name="English Name", address="English Address",
+                                        _translated={"name": "原名", "address": "原地址"})])
+        for a,b in ((original,english),(english,original)):
+            result = _extract._post_process(_extract._merge(a,b))
+            self.assertEqual(result["title_of_invention"], "Test")
+            self.assertEqual(result["_translated"]["title_of_invention"], "测试")
+            self.assertEqual(len(result["applicants"]), 1)
+            self.assertEqual(result["applicants"][0]["address"], "English Address")
+            self.assertEqual(result["applicants"][0]["_translated"]["name"], "原名")
+        explicit = dict(applicants=[dict(name="English Name", address="Source English Address")])
+        result = _extract._merge(english, explicit)["applicants"][0]
+        self.assertEqual(result["address"], "Source English Address")
+        self.assertNotIn("address", result.get("_translated", {}))
+
+    def test_translation_flags_are_validated_and_do_not_appear_in_forms(self):
+        source = dict(title_of_invention="Sensor", _translated={"title_of_invention": "原文",
+                      "unknown": "x", "publication_date": None},
+                      applicants=[dict(name="English Name", address="Street",
+                                       _translated={"name": "原名", "address": "Street"})])
+        result = _extract._post_process(source)
+        self.assertEqual(result["_translated"], {"title_of_invention": "原文"})
+        self.assertEqual(result["applicants"][0]["_translated"], {"name": "原名"})
+        for num in ("1","2","3","5","18"):
+            doc = Document(BytesIO(fill_form(num, result)))
+            text = "".join(doc.element.xpath(".//w:t/text()"))
+            self.assertNotIn("原文", text)
+            self.assertNotIn("原名", text)
+            self.assertNotIn("Translated", text)
+            self.assertFalse(doc.element.xpath(".//w:highlight"))
+
     def test_request(self):
         data = parse_request(["""PCT REQUEST
 0-1 International Application No. PCT/GB2024/000001

@@ -26,7 +26,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from docx import Document
 from docx.shared import Cm, Inches, Pt
-from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.enum.table import WD_TABLE_ALIGNMENT, WD_CELL_VERTICAL_ALIGNMENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -1035,8 +1035,15 @@ def _fill_form3_xml(document, data: dict, firm: dict):
         node.getparent().remove(node)
     for row in annexure.rows:
         for cell in row.cells:
+            cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+            # Empty template paragraphs put the visible text above the cell centre.
+            for p in list(cell.paragraphs):
+                if len(cell.paragraphs) > 1 and not p.text.strip() and not p._p.xpath(
+                        ".//w:drawing | .//w:pict | .//w:fldChar | .//w:br | .//w:sectPr"):
+                    p._p.getparent().remove(p._p)
             for p in cell.paragraphs:
                 p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                p.paragraph_format.space_before = p.paragraph_format.space_after = Pt(0)
                 p.paragraph_format.left_indent = p.paragraph_format.right_indent = Pt(0)
                 p.paragraph_format.first_line_indent = Pt(0)
     _replace_tokens_in_element(document.element, mapping)
