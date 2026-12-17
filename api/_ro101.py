@@ -52,7 +52,7 @@ def role_coverage(text, parsed):
                        text, re.I)
     first_applicant = bool(re.search(r"(?im)^.{0,10}\bApplicant\s*$", text))
     if not rows and not headers and not first_applicant:
-        if re.search(r"Signature of applicant, agent|Check list +Number of sheets", text, re.I):
+        if re.search(r"Agent or common representative|Signature of applicant, agent|Check list +Number of sheets|FOR RECEIVING OFFICE USE ONLY|Declarations", text, re.I):
             return "no people"
         return ""
     if not roles or len(roles) != len(rows) or len(headers) + first_applicant > len(rows):
@@ -74,8 +74,15 @@ def parse_request(pages):
         out["is_ro101"] = True
         number = _get(r"International Application No\.?[ \t]+([A-Z0-9][A-Z0-9/ .-]{4,70})$", text)
         if number:
-            # Preserve the labelled value. Never invent a missing PCT prefix.
             out["international_application_no"] = number
+            compact = re.fullmatch(r"([A-Z]{2})(\d{4})(\d{6})", number)
+            receiving_office = _get(r"\bRO/([A-Z]{2})\b", text).upper()
+            if compact and compact[1] == receiving_office:
+                # Require both the labelled international field and a matching
+                # receiving-office code. Never normalize a priority candidate.
+                out["international_application_no"] = f"PCT/{compact[1]}{compact[2]}/{compact[3]}"
+                out.setdefault("_inferred", {})["international_application_no"] = (
+                    "Normalized compact international number " + number + " from the labelled PCT request field")
             out["international_filing_date"] = _date(text.split(number, 1)[1][:120])
         title = _get(r"Title of Invention\s+([\s\S]{1,800}?)\n.{0,10}Applicant$", text)
         if title:
@@ -120,5 +127,5 @@ def parse_request(pages):
     if out["applicants"] and all(re.search(r"\b(?:LIMITED|LTD|INC|GMBH|LLC|AB|CORPORATION)\.?$", a["name"], re.I)
                                  for a in out["applicants"]):
         out["category_of_applicant"] = "Other than Natural Person"
-        out["_inferred"] = {"category_of_applicant": "Applicant name"}
+        out.setdefault("_inferred", {})["category_of_applicant"] = "Applicant name"
     return out if any(v for k, v in out.items() if k != "is_ro101") else {}

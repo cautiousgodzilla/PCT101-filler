@@ -1375,6 +1375,13 @@ def fill_form(form_id: str, data: dict, user_email: str = "") -> bytes:
         raise ValueError(f"Unknown form id: {form_id!r}")
 
     data = dict(data)
+    if __package__:
+        from ._language import english_review_fields
+    else:
+        from _language import english_review_fields
+    untranslated = [path for path, _, _ in english_review_fields(data)]
+    if untranslated:
+        raise ValueError("English translation is still required for: " + ", ".join(untranslated) + ". Review the text before generating forms.")
     pct = str(data.get("international_application_no") or "").strip()
     if pct and "PCT" not in pct.upper():
         raise ValueError("The international application number must include PCT and may have been incorrectly identified. Check the PCT application number for Form 1 Section 9 against the source.")

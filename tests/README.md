@@ -13,6 +13,13 @@ node --check public/app.js
 `test_uploads.py` covers extraction and uploaded specification handling.
 `inferences.test.js` covers review suggestions and applicant/inventor comparisons.
 These tests use fixtures and mocked services. They require no cloud credentials.
+They include replays of agent-as-applicant errors, the compact PCT request
+number, a cloud call exhausting its budget, a title left untranslated and a
+failed translation. A failed English rendering must not reach generated forms.
+
+Compact numbers are normalized only in the labelled international-application
+field of a recognized PCT request with a matching receiving-office code. The
+original compact value is retained as review metadata.
 
 ## Private benchmark samples
 

@@ -133,8 +133,8 @@ IX-3 Claims 3
         result = _extract.extract_patent_data(pdfs=self._pages("Support text", "", "", ""))
         self.assertEqual(model.call_count, 4)
         self.assertEqual([len(c.kwargs["pdf_images"]) for c in model.call_args_list], [1]*4)
-        self.assertEqual(model.call_args_list[0].kwargs["pdf_text"], "Support text")
-        self.assertFalse(model.call_args_list[1].kwargs["pdf_text"])
+        self.assertTrue(model.call_args_list[0].kwargs["pdf_text"].startswith("Support text\n"))
+        self.assertIn("PCT REQUEST", model.call_args_list[1].kwargs["pdf_text"])
         self.assertEqual(ocr.call_count, 4)  # scanned roles are checked even on successful pages
         self.assertEqual(result["title_of_invention"], "Sensor")
         self.assertEqual(result["description_pages"], 17)
@@ -223,6 +223,96 @@ IX-3 Claims 3
         ocr.assert_called_once()
         self.assertEqual(result["applicants"][0]["address"], "Example Street")
         self.assertEqual(result["applicants"][0]["nationality"], "GB")
+
+    @patch.object(_extract, "_api_key", return_value="test")
+    @patch("api._ro101.ocr_page")
+    @patch.object(_extract, "_ollama_extract")
+    def test_recorded_agent_failure_is_removed_and_compact_number_normalized(self, model, ocr, key):
+        ocr.side_effect = [
+            "PCT REQUEST\nInternational Application No. EP2025069885\nFiling Date (11.07.2025)\nRO/EP\n"
+            "II Applicant\nThis person is Applicant only\nName Sample AB\nAddress Uppsala, Sweden\n"
+            "State of nationality SE\nState of residence SE\n"
+            "Applicant and/or inventor\nThis person is Inventor only\nName Inventor Example\nAddress Uppsala, Sweden",
+            "PCT REQUEST\nIV-1 Agent or common representative\nName Example Patent AB\n"
+            "Priority claim of earlier national application\nFiling date (11.07.2024)\nNumber 2430369-5\nCountry or Member of WTO SE",
+            "PCT REQUEST\nCheck list Number of sheets\nDescription 14\nClaims 2\nAbstract 1",
+            "PCT REQUEST\nFOR RECEIVING OFFICE USE ONLY",
+        ]
+        model.side_effect = [
+            dict(title_of_invention="Example invention", international_application_no="EP2025069885",
+                 applicants=[dict(name="Sample AB"),dict(name="Example Patent AB")]),
+            dict(applicants=[dict(name="Example Patent AB")]),
+            dict(page_has_fields=False),
+            dict(applicants=[dict(name="Wrong signature name")]),
+        ]
+        result = _extract.extract_patent_data(pdfs=self._pages("","","",""))
+        self.assertEqual(result["international_application_no"],"PCT/EP2025/069885")
+        self.assertEqual([a["name"] for a in result["applicants"]],["Sample AB"])
+        self.assertEqual([a["name"] for a in result["inventors"]],["Inventor Example"])
+        self.assertEqual(result["priority_details"]["application_number"],"2430369-5")
+        self.assertEqual(result["claims_pages_listed"],2)
+        self.assertEqual(ocr.call_count,4)
+        self.assertIn("EP2025069885",result["_inferred"]["international_application_no"])
+
+    @patch.object(_extract, "_api_key", return_value="test")
+    @patch("api._ro101.ocr_page")
+    @patch.object(_extract, "_ollama_extract")
+    def test_all_local_pages_are_read_before_cloud_exhausts_budget(self, model, ocr, key):
+        clock=[0]
+        ocr.side_effect=[
+            "PCT REQUEST\nThis person is Applicant only\nName Sample AB",
+            "PCT REQUEST\nAgent or common representative\nName Example Patent AB",
+            "PCT REQUEST\nCheck list Number of sheets\nDescription 14\nClaims 2\nAbstract 1",
+            "PCT REQUEST\nFOR RECEIVING OFFICE USE ONLY"]
+        def slow_cloud(**kwargs):
+            self.assertEqual(ocr.call_count,4)
+            clock[0]=100
+            return dict(title_of_invention="Example", applicants=[dict(name="Example Patent AB")])
+        model.side_effect=slow_cloud
+        with patch.object(_extract,"monotonic",side_effect=lambda:clock[0]):
+            result=_extract.extract_patent_data(pdfs=self._pages("","","",""))
+        self.assertEqual(ocr.call_count,4)
+        self.assertEqual(model.call_count,1)
+        self.assertEqual(result["description_pages"],14)
+        self.assertEqual([a["name"] for a in result["applicants"]],["Sample AB"])
+
+    @patch.object(_extract,"_api_key",return_value="test")
+    @patch.object(_extract,"_ollama_json")
+    def test_translation_is_rechecked_and_untranslated_values_cannot_enter_forms(self, chat, key):
+        import time
+        original="用于无线通信的方法和装置"
+        for response, unresolved in [({"title_of_invention":"METHOD AND APPARATUS FOR WIRELESS COMMUNICATION"},False),
+                                     ({"title_of_invention":original},True)]:
+            chat.return_value=response
+            result=dict(title_of_invention=original)
+            notes=[]
+            self.assertEqual(_extract._ensure_english(result,"",time.monotonic()+10,notes),unresolved)
+            if unresolved:
+                self.assertEqual(result["_translation_required"],["title_of_invention"])
+                for form in ("1","2","3","5","18"):
+                    self.assertRaisesRegex(ValueError,"English translation",fill_form,form,result)
+            else:
+                self.assertEqual(result["_translated"]["title_of_invention"],original)
+                self.assertIn("METHOD AND APPARATUS",Document(BytesIO(fill_form("2",result))).tables[0].cell(1,0).text)
+        chat.side_effect=TimeoutError()
+        result=dict(title_of_invention=original)
+        self.assertTrue(_extract._ensure_english(result,"",time.monotonic()+10,[]))
+
+    def test_printed_english_is_not_labelled_a_translation(self):
+        import time
+        result=dict(applicants=[dict(name="EXAMPLE COMPANY LIMITED",_translated={"name":"示例公司"})])
+        _extract._ensure_english(result,"Name EXAMPLE COMPANY LIMITED",time.monotonic()+1,[])
+        self.assertNotIn("_translated",result["applicants"][0])
+
+    def test_compact_number_requires_label_and_matching_receiving_office(self):
+        for text in (
+                "PCT REQUEST\nPriority claim of earlier national application\nNumber EP2025069885\nRO/EP",
+                "PCT REQUEST\nInternational Application No. EP2025069885\nRO/US",
+                "PCT REQUEST\nInternational Application No. WO2024116111\nRO/EP",
+                "PCT REQUEST\nInternational Application No. EP2025069885"):
+            result=parse_request([text])
+            self.assertNotEqual(result.get("international_application_no"),"PCT/EP2025/069885")
+            self.assertNotIn("international_application_no",result.get("_inferred",{}))
 
     def test_specification_format(self):
         doc = Document()

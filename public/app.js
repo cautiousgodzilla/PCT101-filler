@@ -102,6 +102,15 @@ import { ReviewInferences } from "./inferences.js";
   }
   $("international_application_no").addEventListener("input", validatePCT);
 
+  function validateEnglish(input) {
+    input.setCustomValidity(ReviewInferences.needsEnglish(input.value) ?
+      "This field still needs an English translation. Review it before generating forms." : "");
+  }
+  const englishFields = "#title_of_invention, #pr_title, #pr_applicant_name, .f-name, .f-address, .f-nationality, .f-country";
+  $("reviewForm").addEventListener("input", event => {
+    if (event.target.matches(englishFields)) validateEnglish(event.target);
+  });
+
   function fillForm(d) {
     d = d || {};
     hasRequest = Boolean(d._meta?.ro101 || d.is_ro101);
@@ -140,6 +149,7 @@ import { ReviewInferences } from "./inferences.js";
     (d.applicants && d.applicants.length ? d.applicants : [{}]).forEach((a) => addPerson("applicant", a));
     $("inventors").innerHTML = "";
     (d.inventors && d.inventors.length ? d.inventors : [{}]).forEach((i) => addPerson("inventor", ReviewInferences.suggest(i)));
+    $("reviewForm").querySelectorAll(englishFields).forEach(validateEnglish);
     suggestIdentity();
   }
 

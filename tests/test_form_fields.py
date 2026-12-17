@@ -471,12 +471,13 @@ class BenchmarkFormatTests(unittest.TestCase):
 
     def test_compact_international_number(self):
         from api._ro101 import parse_request
-        result = parse_request(["PCT REQUEST\nInternational Application No. EP2025069885\nFiling Date (11.07.2025)"])
-        self.assertEqual(result["international_application_no"], "EP2025069885")
+        result = parse_request(["PCT REQUEST\nInternational Application No. EP2025069885\nFiling Date (11.07.2025)\nRO/EP"])
+        self.assertEqual(result["international_application_no"], "PCT/EP2025/069885")
+        self.assertIn("EP2025069885", result["_inferred"]["international_application_no"])
         from api import _extract
         checked = _extract._post_process(result)
-        self.assertIn("international_application_no", checked["_invalid_fields"])
-        self.assertRaisesRegex(ValueError, "must include PCT", fill_form, "1", checked)
+        self.assertNotIn("international_application_no", checked.get("_invalid_fields", {}))
+        self.assertIn("PCT/EP2025/069885", document_text("1", checked))
         self.assertEqual(result["international_filing_date"], "11/07/2025")
 
     def test_form2_claims_and_abstract_title_order(self):

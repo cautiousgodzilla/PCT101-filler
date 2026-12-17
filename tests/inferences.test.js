@@ -70,3 +70,10 @@ test("PCT identifiers require PCT and preserve other prefixed codes", () => {
   for (const number of ["EP2025069885", "WO2024116111", "2430369-5"])
     assert.equal(ReviewInferences.validPCT(number), false);
 });
+
+test("untranslated form values require English review without rejecting accented names", () => {
+  assert.equal(ReviewInferences.needsEnglish("用于无线通信的方法和装置"), true);
+  assert.equal(ReviewInferences.needsEnglish("METHOD AND APPARATUS FOR WIRELESS COMMUNICATION"), false);
+  assert.equal(ReviewInferences.needsEnglish("François Müller"), false);
+  assert.equal(ReviewInferences.needsEnglish("α receptor"), false);
+});

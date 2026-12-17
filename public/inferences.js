@@ -34,6 +34,10 @@ export const ReviewInferences = (() => {
     return byName.get(key) || (Object.hasOwn(aliases, key) && aliases[key]) || (key.length === 2 ? key.toUpperCase() : value);
   }
 
+  function needsEnglish(value) {
+    return /[\u0400-\u052f\u0590-\u06ff\u0900-\u0e7f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(String(value || ""));
+  }
+
   function validPCT(value) {
     return !String(value || "").trim() || /PCT/i.test(String(value));
   }
@@ -81,5 +85,5 @@ export const ReviewInferences = (() => {
     }
     return result;
   }
-  return { validPCT, annotation, suggest, samePeople, addressCountry, countryCode, priority };
+  return { needsEnglish, validPCT, annotation, suggest, samePeople, addressCountry, countryCode, priority };
 })();
