@@ -92,15 +92,18 @@ their firm email ownership verified before using a shared signature.
 | `OLLAMA_VISION_MAX_PAGES` | *optional* — `12` by default across all attachments. Later pages contribute selectable text only. |
 | `OLLAMA_VISION_DPI` | *optional* — `150` by default for per-page vision requests |
 | `OLLAMA_REQUEST_TIMEOUT_SECONDS` | *optional* — `35` by default per cloud request |
-| `OLLAMA_TOTAL_TIMEOUT_SECONDS` | *optional* — `120` by default. No new cloud requests start after this budget expires. Local fallback may still take time. |
+| `OLLAMA_TOTAL_TIMEOUT_SECONDS` | *optional* — `120` by default, starting after all local PDF/OCR preparation. Includes supporting text and translation. |
+| `OCR_TOTAL_TIMEOUT_SECONDS` | *optional* — `90` by default for local preparation, checked between OCR pages. |
 | `SUPABASE_URL` | from step 2 |
 | `SUPABASE_ANON_KEY` | from step 2 |
 | `SUPABASE_SECRET_KEY` | from step 2 (server-only) |
 | `FIRM_CONFIG_JSON` | *optional* — only if you did NOT seed the DB. Minified `firm_config.json`: `python -c "import json;print(json.dumps(json.load(open('firm_config.json'))))"` → paste the one line |
 
-For PDF uploads the server also caps vision requests at 12 seconds each
-and the shared cloud budget at 45 seconds. New local OCR work stops at
-55 seconds. A running OCR operation can finish later.
+OCR and AI use independent clocks. Slow local OCR cannot consume the cloud
+budget. An in-flight native OCR operation can finish beyond its soft limit.
+There is no extra 12-second vision limit or shared 55-second upload cap.
+Allow several minutes for scanned requests. Extraction notes report local
+preparation time and usable vision responses so fallback is visible.
 
 Saving env vars triggers a redeploy. (Your local `.env` is **not** pushed, so
 these must be set here.)

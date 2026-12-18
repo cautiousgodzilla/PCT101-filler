@@ -169,3 +169,17 @@ server-rendered, which is why it's used as the key-free source.
   usually not allotted at filing, so it defaults to blank (editable); `{date}` /
   `{filing_date}` default to the date the forms are signed (today).
 - Extraction is AI-assisted and is not guaranteed 100% accurate; always review.
+
+### Extraction time budgets
+
+Local PDF preparation and OCR have their own `OCR_TOTAL_TIMEOUT_SECONDS`
+budget (90 seconds by default). It is checked between pages, so a native OCR
+call already running can finish past that limit. The independent
+`OLLAMA_TOTAL_TIMEOUT_SECONDS` cloud budget (120 seconds by default) starts
+after all attached PDFs have been prepared. Cloud requests use
+`OLLAMA_REQUEST_TIMEOUT_SECONDS` (35 seconds by default), bounded by the
+remaining cloud budget. Part of the cloud budget is reserved for supporting
+text and English rendering. Uploads no longer have an additional 12-second
+page limit or a shared 55-second OCR/cloud cap. Larger scans can therefore
+take several minutes. The extraction notes report preparation time and the
+number of vision requests that returned usable responses.

@@ -259,13 +259,10 @@ def extract_patent_data(pct_number: str = "", pdfs: list = None, biblio_text: st
     """
     pdfs = pdfs or []
     notes = []
-    start = monotonic()
-    deadline = start + _bounded_env_int("OLLAMA_TOTAL_TIMEOUT_SECONDS", 120, 20, 300)
-    if pdfs:
-        # Reserve time for local recovery even when the cloud stops responding.
-        deadline = min(deadline, start + 55)
-    vision_deadline = min(deadline, start + 40) if pdfs else deadline
-    pdf_context = _prepare_pdf_context(pdfs, vision_deadline, min(deadline, start + 20))
+    ai_seconds = _bounded_env_int("OLLAMA_TOTAL_TIMEOUT_SECONDS", 120, 20, 300)
+    ocr_seconds = _bounded_env_int("OCR_TOTAL_TIMEOUT_SECONDS", 90, 5, 300)
+    pdf_context = _prepare_pdf_context(pdfs, ai_seconds, ocr_seconds)
+    deadline = pdf_context["ai_deadline"]
     notes.extend(_pdf_notes(pdf_context))
 
     scraped = {}
@@ -341,6 +338,9 @@ def extract_patent_data(pct_number: str = "", pdfs: list = None, biblio_text: st
         "ro101": bool(data.get("is_ro101")),
         "documents": pdf_context["documents"],
         "vision_pages": sum(d["vision_attempts"] for d in pdf_context["documents"]),
+        "timing": {"policy": "separate-ocr-ai-v1", "ocr_budget_seconds": ocr_seconds,
+                   "ai_budget_seconds": ai_seconds, "preparation_seconds": pdf_context["preparation_seconds"],
+                   "ai_seconds": round(monotonic() - pdf_context["ai_started"], 2)},
     }
     return data
 
@@ -421,8 +421,12 @@ def _check_roles(result, parsed, coverage, info):
         info["role_correction"] = True
 
 
-def _prepare_pdf_context(pdfs: list, deadline: float, ocr_deadline: float) -> dict:
-    """Render and release a page at a time. Keep successes when other pages fail."""
+def _prepare_pdf_context(pdfs: list, ai_seconds: float, ocr_seconds: float) -> dict:
+    """Finish local preparation before starting the independent cloud clock.
+
+    Keep only text between phases; reopen PDFs and render one image at a time.
+    OCR stops between pages so an in-flight native OCR call can finish safely.
+    """
     from pypdf import PdfReader
     import pymupdf
     if __package__:
@@ -435,6 +439,9 @@ def _prepare_pdf_context(pdfs: list, deadline: float, ocr_deadline: float) -> di
     budget = _bounded_env_int("OLLAMA_VISION_MAX_PAGES", 12, 1, 40)
     dpi = _bounded_env_int("OLLAMA_VISION_DPI", 150, 100, 300)
     disabled = "" if _api_key() else "no Ollama key"
+    preparation_started = monotonic()
+    ocr_deadline = preparation_started + ocr_seconds
+    prepared = []
     for index, pdf in enumerate(pdfs, start=1):
         mime, raw, name = _pdf_parts(pdf, index)
         record = dict(name=name, mime=mime, bytes=len(raw), pypdf_pages=0,
@@ -491,8 +498,27 @@ def _prepare_pdf_context(pdfs: list, deadline: float, ocr_deadline: float) -> di
             local_pages.append((text, source, parsed, coverage, recovery_error))
             if parsed:
                 context["request"] = _merge(context["request"], parsed)
+        if doc is not None:
+            doc.close()
+        prepared.append((index, raw, record, local_pages))
+
+    context["preparation_seconds"] = round(monotonic() - preparation_started, 2)
+    context["ai_started"] = monotonic()
+    context["ai_deadline"] = context["ai_started"] + ai_seconds
+    # Leave part of the CLOUD budget for supporting text and English rendering.
+    deadline = context["ai_deadline"] - min(30, ai_seconds / 4)
+    for index, raw, record, local_pages in prepared:
+        doc = None
         try:
-            for i in range(count):
+            doc = pymupdf.open(stream=raw, filetype="pdf")
+            if doc.needs_pass:
+                doc.close()
+                doc = None
+        except Exception:
+            doc = None
+        request_seen = False
+        try:
+            for i in range(len(local_pages)):
                 text, source, parsed, coverage, recovery_error = local_pages[i]
                 info = {"number": i + 1, "vision": "", "fallback": ""}
                 record["pages"].append(info)
@@ -517,7 +543,7 @@ def _prepare_pdf_context(pdfs: list, deadline: float, ocr_deadline: float) -> di
                         image = _page_image(page, dpi)
                         record["vision_attempts"] += 1
                         result = _ollama_extract(pdf_text=text, pdf_images=[image],
-                                                 deadline=min(deadline, monotonic() + 12))
+                                                 deadline=deadline)
                         if _has_fields(result):
                             info["vision"] = "read"
                             if any(not p.get("address") for k in ("applicants", "inventors")
@@ -563,6 +589,13 @@ def _prepare_pdf_context(pdfs: list, deadline: float, ocr_deadline: float) -> di
 
 def _pdf_notes(context: dict) -> list[str]:
     notes = []
+    if context["documents"]:
+        attempts = sum(d["vision_attempts"] for d in context["documents"])
+        reads = sum(p["vision"] in ("read", "missing address", "no relevant fields")
+                    for d in context["documents"] for p in d["pages"])
+        notes.append(f"Independent OCR/AI budgets: local preparation {context['preparation_seconds']:.1f}s; "
+                     f"AI budget {context['ai_deadline'] - context['ai_started']:.0f}s starts afterwards; "
+                     f"{reads}/{attempts} vision requests returned usable responses.")
     for doc in context["documents"]:
         if doc.get("error"):
             notes.append(f"{doc['name']}: {doc['error']}")

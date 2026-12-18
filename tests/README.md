@@ -40,3 +40,8 @@ Open the generated documents in Microsoft Word to check page breaks, table
 alignment and signature placement. Automated XML checks do not replace this
 visual check. The production login and Supabase migration checks performed in
 the browser are separate manual integration checks.
+
+Timeout regressions advance a fake clock through slow OCR across multiple PDFs,
+responses taking more than 12 seconds, an OCR budget overrun and a reserved
+translation phase. They assert that cloud time begins after all local preparation.
+Live production tests remain separate and must show actual model responses.

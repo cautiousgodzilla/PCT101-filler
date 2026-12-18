@@ -276,6 +276,59 @@ IX-3 Claims 3
         self.assertEqual(result["description_pages"],14)
         self.assertEqual([a["name"] for a in result["applicants"]],["Sample AB"])
 
+    @patch.dict("os.environ", {"OCR_TOTAL_TIMEOUT_SECONDS": "90", "OLLAMA_TOTAL_TIMEOUT_SECONDS": "120"})
+    @patch.object(_extract, "_api_key", return_value="test")
+    @patch("api._ro101.ocr_page")
+    @patch.object(_extract, "_ollama_extract")
+    def test_slow_ocr_across_files_does_not_consume_ai_budget(self, model, ocr, key):
+        clock = [0.0]
+        def slow_ocr(page):
+            clock[0] += 25
+            return "PCT REQUEST\nCheck list Number of sheets\nDescription 14\nClaims 2\nAbstract 1"
+        def cloud(**kwargs):
+            self.assertEqual(ocr.call_count, 4)  # both PDFs prepared before any AI
+            self.assertEqual(kwargs["deadline"], 190)  # 100 + 120 minus translation reserve
+            self.assertGreaterEqual(kwargs["deadline"] - clock[0], 30)
+            clock[0] += 20  # useful responses slower than the removed 12s cap
+            return dict(title_of_invention="Example", page_has_fields=True)
+        ocr.side_effect = slow_ocr
+        model.side_effect = cloud
+        pdfs = self._pages("", "") + self._pages("", "")
+        with patch.object(_extract, "monotonic", side_effect=lambda: clock[0]):
+            data = _extract.extract_patent_data(pdfs=pdfs)
+        self.assertEqual(model.call_count, 4)
+        self.assertEqual(data["_meta"]["vision_pages"], 4)
+        self.assertEqual(data["_meta"]["timing"]["preparation_seconds"], 100)
+        self.assertEqual(data["_meta"]["timing"]["ai_seconds"], 80)
+        self.assertEqual(data["description_pages"], 14)
+        self.assertTrue(all(p["vision"] == "read" for d in data["_meta"]["documents"] for p in d["pages"]))
+
+    @patch.dict("os.environ", {"OCR_TOTAL_TIMEOUT_SECONDS": "5", "OLLAMA_TOTAL_TIMEOUT_SECONDS": "120"})
+    @patch.object(_extract, "_api_key", return_value="test")
+    @patch("api._ro101.ocr_page")
+    @patch.object(_extract, "_ollama_extract")
+    def test_exhausted_ocr_budget_still_allows_cloud_and_translation(self, model, ocr, key):
+        clock = [0.0]
+        def slow_ocr(page):
+            clock[0] = 80  # native OCR can overrun its between-page soft limit
+            return "Unreadable role rows"
+        def cloud(**kwargs):
+            self.assertEqual(kwargs["deadline"], 170)
+            return dict(title_of_invention="测试")
+        def translate(data, text, deadline, notes):
+            self.assertEqual(deadline, 200)  # full independent AI phase, not start+55
+            data["title_of_invention"] = "Test"
+            return False
+        ocr.side_effect = slow_ocr
+        model.side_effect = cloud
+        with patch.object(_extract, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(_extract, "_ensure_english", side_effect=translate):
+            data = _extract.extract_patent_data(pdfs=self._pages("", ""))
+        self.assertEqual(ocr.call_count, 1)
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual(data["title_of_invention"], "Test")
+        self.assertEqual(data["_meta"]["documents"][0]["pages"][1]["fallback"], "OCR time limit reached")
+
     @patch.object(_extract,"_api_key",return_value="test")
     @patch.object(_extract,"_ollama_json")
     def test_translation_is_rechecked_and_untranslated_values_cannot_enter_forms(self, chat, key):
