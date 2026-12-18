@@ -79,6 +79,7 @@ error_screenshot.png
 # ─────────────────────────────────────────────────────────────
 # Generated output (forms the app produces) & local scratch
 # ─────────────────────────────────────────────────────────────
+_out/
 form_1.docx
 form_2.docx
 form_3.docx

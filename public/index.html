@@ -37,7 +37,8 @@
   .spacer { flex:1; }
   #status { font-size:13px; white-space:pre-line; overflow-wrap:anywhere; }
   .status-partial { color:#92400e; }
-  .field .inferred { background:#fffbdf; border:2px solid #b77913; padding:8px 9px; }
+  .field .inferred, .field .publication-review { background:#fffbdf; border:2px solid #b77913; padding:8px 9px; }
+  #publicationReview { background:#fffbeb; color:#713f12; padding:10px; border-left:4px solid #b77913; font-size:13px; line-height:1.5; }
   .inference-note { display:block; margin-top:5px; font-size:12px; color:#794308; line-height:1.45; }
   .inference-note button { padding:2px 4px; margin-left:4px; font-size:12px; color:#713f12; text-decoration:underline; background:transparent; }
   #inferenceSummary { clear:both; background:#fffbeb; color:#713f12; padding:12px; border-left:4px solid #b77913; font-size:13px; line-height:1.5; }
@@ -129,6 +130,15 @@
 
       <fieldset>
         <legend>Filing and publication details</legend>
+        <div class="field">
+          <label for="pct_publication_status">Is the PCT application published? (Form 3)</label>
+          <select id="pct_publication_status" aria-describedby="publicationReview">
+            <option value="unknown">Not confirmed — review required</option>
+            <option value="published">Published</option>
+            <option value="unpublished">Not published</option>
+          </select>
+        </div>
+        <p id="publicationReview" role="status"></p>
         <div class="grid g2">
           <div class="field"><label>WO publication number (Form 3)</label><input type="text" id="international_publication_no" /></div>
           <div class="field"><label for="publication_date">PCT / WO publication date (Form 3)</label><input type="text" id="publication_date" placeholder="DD/MM/YYYY" /><small>Enter manually if it was not extracted. Included in the Form 3 annexure.</small></div>
@@ -213,7 +223,7 @@
           <p class="hint">Upload the body without a cover. Use standalone Claims and Abstract headings. The body starts on a new page in black 12 pt Times New Roman on A4 with 1.5 line spacing. The app replaces headers and footers and preserves description paragraph numbering. Check cross-references before filing. Without a file, you get the cover only.</p>
         </div>
         <p class="hint" style="margin:10px 0 0">Selecting more than one downloads a single .zip; one form downloads a .docx.</p>
-        <label class="chk hidden" id="includeSignatureField"><input type="checkbox" id="include_signature" /> Include the signing agent signature saved in the firm profile</label>
+        <label class="chk hidden" id="includeSignatureField"><input type="checkbox" id="include_signature" checked /> Include the saved firm signature when available (optional)</label>
       </fieldset>
 
       <div class="bar">

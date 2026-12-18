@@ -33,6 +33,13 @@ browser is required.
    fills the bundled templates and downloads in the browser (`.docx` for one,
    `.zip` for several).
 
+Form 3 has an explicit PCT publication selection: Published, Not published, or
+Not confirmed. Missing publication details are highlighted for review. Confirmed
+Published produces “Application Published”; confirmed Not published produces
+“Application Filed”. Without confirmation or publication details, the PCT row
+says “Publication status not confirmed”. A Not published selection that conflicts
+with a WO number or publication date must be corrected before generating Form 3.
+
 ### Requirements baked in (per the PCT 101 spec)
 
 | # | Requirement | Where it's handled |

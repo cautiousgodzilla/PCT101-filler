@@ -386,7 +386,7 @@ IX-3 Claims 3
         self.assertIn("A SENSOR", result.tables[0]._tbl.xml)
         paragraphs = result.paragraphs
         self.assertEqual([p.text for p in paragraphs], [
-            "A sensor", "Technical field", "[0018] A probe.", "Calibration routine",
+            "A SENSOR", "Technical field", "[0018] A probe.", "Calibration routine",
             "The probe measures pH.", "We Claim:", "1. A probe.", "ABSTRACT",
             "A pH sensor.",
         ])

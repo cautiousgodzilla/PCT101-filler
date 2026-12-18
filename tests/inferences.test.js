@@ -77,3 +77,35 @@ test("untranslated form values require English review without rejecting accented
   assert.equal(ReviewInferences.needsEnglish("François Müller"), false);
   assert.equal(ReviewInferences.needsEnglish("α receptor"), false);
 });
+
+test("missing publication details leave status unconfirmed and require review", () => {
+  for (const blank of ["", "-", "–", "—"]) {
+    const review = ReviewInferences.publication({international_publication_no: blank, publication_date: blank});
+    assert.equal(review.status, "unknown");
+    assert.deepEqual(review.missing, ["international_publication_no", "publication_date"]);
+    assert.match(review.note, /RO\/101 does not establish/);
+    assert.match(review.note, /Publication status not confirmed/);
+  }
+});
+
+test("explicit publication selections persist and published missing fields stay flagged", () => {
+  let review = ReviewInferences.publication({pct_publication_status: "published"});
+  assert.equal(review.status, "published");
+  assert.equal(review.missing.length, 2);
+  assert.match(review.note, /WO publication number/);
+  review = ReviewInferences.publication({pct_publication_status: "unpublished"});
+  assert.equal(review.status, "unpublished");
+  assert.deepEqual(review.missing, []);
+  assert.equal(review.note, "");
+  for (const fields of [{publication_date: "20/11/2025"}, {international_publication_no: "WO2025239496"}]) {
+    review = ReviewInferences.publication(fields);
+    assert.equal(review.status, "published");
+    assert.equal(review.missing.length, 1);
+    assert.ok(review.note);
+    assert.equal(ReviewInferences.publication({...fields, pct_publication_status: "unknown"}).status, "unknown");
+    assert.equal(ReviewInferences.publication({...fields, pct_publication_status: "unpublished"}).conflict, true);
+  }
+  review = ReviewInferences.publication({publication_date: "20/11/2025", international_publication_no: "WO2025239496"});
+  assert.equal(review.status, "published");
+  assert.equal(review.note, "");
+});

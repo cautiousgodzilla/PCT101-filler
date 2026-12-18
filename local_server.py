@@ -181,6 +181,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, result)
             elif self.path.startswith("/api/generate"):
                 email = (user or {}).get("email", "") or ""
+                # Automatic signatures still require a verified firm identity.
+                req.setdefault("include_signature", bool((user or {}).get("email_confirmed_at")))
                 if req.get("include_signature") is True and not (user or {}).get("email_confirmed_at"):
                     self._json(403, {"error": "Sign in with a verified firm email to include a saved signature."})
                     return

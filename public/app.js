@@ -102,6 +102,32 @@ import { ReviewInferences } from "./inferences.js";
   }
   $("international_application_no").addEventListener("input", validatePCT);
 
+  function publicationReview() {
+    return ReviewInferences.publication({
+      pct_publication_status: $("pct_publication_status").value,
+      international_publication_no: $("international_publication_no").value,
+      publication_date: $("publication_date").value,
+    });
+  }
+
+  function updatePublicationReview() {
+    const review = publicationReview();
+    const note = $("publicationReview");
+    note.textContent = review.note;
+    note.classList.toggle("hidden", !review.note);
+    $("pct_publication_status").classList.toggle("publication-review", review.status === "unknown" || review.conflict);
+    for (const key of ["international_publication_no", "publication_date"]) {
+      $(key).classList.toggle("publication-review", review.conflict || review.missing.includes(key));
+      if (review.note) $(key).setAttribute("aria-describedby", "publicationReview");
+      else if ($(key).getAttribute("aria-describedby") === "publicationReview") $(key).removeAttribute("aria-describedby");
+    }
+  }
+  $("pct_publication_status").addEventListener("change", updatePublicationReview);
+  for (const key of ["international_publication_no", "publication_date"]) {
+    $(key).addEventListener("input", updatePublicationReview);
+  }
+  updatePublicationReview();
+
   function validateEnglish(input) {
     input.setCustomValidity(ReviewInferences.needsEnglish(input.value) ?
       "This field still needs an English translation. Review it before generating forms." : "");
@@ -122,6 +148,8 @@ import { ReviewInferences } from "./inferences.js";
       $(key).value = d[key] ?? "";
       flag($(key), d._inferred?.[key], d._translated?.[key]);
     }
+    $("pct_publication_status").value = ReviewInferences.publication(d).status;
+    updatePublicationReview();
     const pr = ReviewInferences.priority(d);
     $("pr_country").value = pr.country || "";
     $("pr_application_number").value = pr.application_number || "";
@@ -182,6 +210,7 @@ import { ReviewInferences } from "./inferences.js";
       inventors_same: $("inventors_same").value === "yes",
       international_publication_no: $("international_publication_no").value.trim(),
       publication_date: $("publication_date").value.trim(),
+      pct_publication_status: $("pct_publication_status").value,
       india_publication_date: $("india_publication_date").value.trim(),
       application_number: $("application_number").value.trim(),
       filing_date: $("filing_date").value.trim(),
@@ -418,16 +447,27 @@ import { ReviewInferences } from "./inferences.js";
 
   $("reviewForm").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const payload = collectForm();
+    const publication = publicationReview();
+    const reviewPublication = payload.forms.includes("3") && Boolean(payload.international_application_no ||
+      payload.international_publication_no || payload.publication_date || publication.status !== "unknown");
+    if (reviewPublication && publication.conflict) {
+      setStatus($("genstatus"), publication.note, "status-err");
+      $("pct_publication_status").focus();
+      return;
+    }
     const count = reviewCount();
-    if (count && !window.confirm(`${count} inferred or translated ${count === 1 ? "value remains" : "values remain"} unverified. Generated forms will use these values without highlighting. Continue?`)) {
-      $("reviewForm").querySelector(".inferred").focus();
+    const reviewNotes = [];
+    if (count) reviewNotes.push(`${count} inferred or translated ${count === 1 ? "value remains" : "values remain"} unverified. Generated forms will use these values without highlighting.`);
+    if (reviewPublication && publication.note) reviewNotes.push(publication.note);
+    if (reviewNotes.length && !window.confirm(reviewNotes.join("\n\n") + "\n\nContinue?")) {
+      (reviewPublication && publication.note ? $("pct_publication_status") : $("reviewForm").querySelector(".inferred")).focus();
       return;
     }
     const gs = $("genstatus");
     setStatus(gs, "Generating…", "status-busy");
     $("btnGenerate").disabled = true;
     try {
-      const payload = collectForm();
       for (const person of [...payload.applicants, ...payload.inventors]) {
         for (const key of ["nationality", "country_of_residence"]) {
           if (person[key] && !/^[A-Z]{2}$/.test(person[key])) {
@@ -436,11 +476,9 @@ import { ReviewInferences } from "./inferences.js";
           }
         }
       }
-      payload.include_signature = $("include_signature").checked;
+      payload.include_signature = !$("includeSignatureField").classList.contains("hidden") && $("include_signature").checked;
       if (!payload.forms.length) throw new Error("Select at least one form to generate.");
       const spec = $("specification").files[0];
-      if (payload.include_signature && payload.forms.includes("2") && !spec)
-        throw new Error("Attach a specification to sign Form 2 after the claims, or deselect Form 2.");
       if (spec && payload.forms.includes("2")) {
         if (!/\.docx$/i.test(spec.name) || !spec.size || spec.size > 15 * 1024 * 1024)
           throw new Error("Choose a non-empty .docx specification up to 15 MB.");

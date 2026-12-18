@@ -45,3 +45,14 @@ Timeout regressions advance a fake clock through slow OCR across multiple PDFs,
 responses taking more than 12 seconds, an OCR budget overrun and a reserved
 translation phase. They assert that cloud time begins after all local preparation.
 Live production tests remain separate and must show actual model responses.
+
+Formatting regressions also check uppercase invention titles and Form 1 agent
+names, automatic saved signatures with an explicit opt-out, generation without
+a saved signature, Form 5 address continuation alignment, and source section
+breaks on the last claim or either side of the abstract title. The latter must
+leave the signing block directly after the claims and the title below ABSTRACT.
+
+Publication tests cover explicit Published / Not published / Not confirmed
+selections, missing details and dash placeholders, review warnings, conflicting
+selections and publication records, and the independent priority filing row.
+Unconfirmed PCT status must never silently become Application Filed in Form 3.

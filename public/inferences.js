@@ -42,6 +42,22 @@ export const ReviewInferences = (() => {
     return !String(value || "").trim() || /PCT/i.test(String(value));
   }
 
+  function publication(data) {
+    const present = value => !["", "-", "–", "—"].includes(String(value ?? "").trim());
+    const missing = ["international_publication_no", "publication_date"].filter(key => !present(data[key]));
+    const hasDetails = missing.length < 2;
+    const status = ["published", "unpublished", "unknown"].includes(data.pct_publication_status)
+      ? data.pct_publication_status : hasDetails ? "published" : "unknown";
+    const conflict = status === "unpublished" && hasDetails;
+    let note = "";
+    if (conflict) note = "Review required: Not published conflicts with the publication details. Check the record, then change the selection or clear the incorrect details.";
+    else if (status === "unknown") note = "Review required: RO/101 does not establish current publication status. Confirm whether the PCT application is published. If left unconfirmed, Form 3 will say Publication status not confirmed.";
+    else if (status === "published" && missing.length) note = "Review required: Published is selected, but " +
+      missing.map(key => key === "publication_date" ? "the publication date" : "the WO publication number").join(" and ") +
+      (missing.length === 1 ? " is" : " are") + " missing. Check the publication record and enter the missing details.";
+    return { status, missing: status === "unpublished" ? [] : missing, conflict, note };
+  }
+
   function samePeople(applicants, inventors) {
     const names = people => people.map(p => (p.name || "").toLowerCase()
       .replace(/[.,]/g, " ").trim().split(/\s+/).sort().join(" ")).sort();
@@ -85,5 +101,5 @@ export const ReviewInferences = (() => {
     }
     return result;
   }
-  return { needsEnglish, validPCT, annotation, suggest, samePeople, addressCountry, countryCode, priority };
+  return { publication, needsEnglish, validPCT, annotation, suggest, samePeople, addressCountry, countryCode, priority };
 })();

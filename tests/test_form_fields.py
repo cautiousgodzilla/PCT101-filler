@@ -79,13 +79,41 @@ class FormFieldTests(unittest.TestCase):
                 self.assertEqual(text.count(", hereby declare:"), 1)
 
     def test_publication_status_without_a_wo_number(self):
-        for date, status in (("13/10/2022", "Published"), ("-", "Filed"), ("", "Filed")):
+        for date, status in (("13/10/2022", "Application Published"),
+                             ("-", "Publication status not confirmed"), ("", "Publication status not confirmed")):
             text = document_text("3", dict(international_application_no="PCT/SG2022/050013",
                                            publication_date=date, international_publication_no="-"))
-            self.assertIn("Application " + status, text)
-            if status == "Published":
+            self.assertIn(status, text)
+            if status == "Application Published":
                 self.assertIn("13 October 2022", text)
                 self.assertNotIn("13 October 2022 / -", text)
+
+    def test_pct_publication_selection_and_missing_details(self):
+        base = dict(international_application_no="PCT/KR2025/000105")
+        for fields, expected in (
+            ({}, "Publication status not confirmed"),
+            (dict(pct_publication_status="unknown"), "Publication status not confirmed"),
+            (dict(pct_publication_status="published"), "Application Published"),
+            (dict(pct_publication_status="unpublished"), "Application Filed"),
+            (dict(international_publication_no="WO2025239496"), "Application Published"),
+            (dict(pct_publication_status="unknown", publication_date="20/11/2025"), "Publication status not confirmed"),
+        ):
+            with self.subTest(fields=fields):
+                doc = Document(BytesIO(fill_form("3", {**base, **fields})))
+                row = doc.tables[-1].rows[-1]
+                self.assertEqual(row.cells[3].text.strip(), expected)
+                self.assertFalse(doc.element.xpath(".//w:highlight"))
+        for fields in (dict(publication_date="20/11/2025"),
+                       dict(international_publication_no="WO2025239496")):
+            with self.assertRaisesRegex(ValueError, "conflicts"):
+                fill_form("3", {**base, **fields, "pct_publication_status": "unpublished"})
+        with self.assertRaisesRegex(ValueError, "Select Published"):
+            fill_form("3", {**base, "pct_publication_status": "something else"})
+        # The PCT selection never changes the separate priority filing's status.
+        doc = Document(BytesIO(fill_form("3", dict(base, pct_publication_status="published",
+            priority_details=dict(country="KR", application_number="10-2024-0064709")))))
+        self.assertEqual(doc.tables[-1].rows[1].cells[3].text.strip(), "Application Filed")
+        self.assertEqual(doc.tables[-1].rows[-1].cells[3].text.strip(), "Application Published")
 
     def test_signing_date_is_independent_of_filing(self):
         for key in ("signing_date", "date"):
@@ -209,6 +237,36 @@ class SharedRosterTests(unittest.TestCase):
 
 
 class SignatureTests(unittest.TestCase):
+    def test_automatic_signature_at_server_requires_a_verified_identity(self):
+        import json
+        from unittest.mock import Mock
+        import local_server
+        for verified, option, expected in ((False, None, False), (True, None, True),
+                                           (True, False, False), (False, True, None)):
+            with self.subTest(verified=verified, option=option):
+                payload = dict(forms=["5"])
+                if option is not None:
+                    payload["include_signature"] = option
+                raw = json.dumps(payload).encode()
+                handler = local_server.Handler.__new__(local_server.Handler)
+                handler.path = "/api/generate"
+                handler.headers = {"Content-Length": str(len(raw))}
+                handler.rfile, handler.wfile = BytesIO(raw), BytesIO()
+                handler._require_auth = Mock(return_value=dict(email="member@firm.example",
+                    email_confirmed_at="2026-01-01" if verified else None))
+                handler._json = Mock()
+                handler.send_response = Mock()
+                handler.send_header = Mock()
+                handler.end_headers = Mock()
+                with patch.object(local_server, "fill_form", return_value=b"DOCX") as fill:
+                    handler.do_POST()
+                if expected is None:
+                    fill.assert_not_called()
+                    self.assertEqual(handler._json.call_args.args[0], 403)
+                else:
+                    self.assertIs(fill.call_args.args[1]["include_signature"], expected)
+                    handler.send_response.assert_called_once_with(200)
+
     @staticmethod
     def signature():
         buffer = BytesIO()
@@ -277,7 +335,7 @@ class SignatureTests(unittest.TestCase):
                         _db.save_firm("agent@firm.example", fields, [], self.signature())
                     rest.assert_called_once()
 
-    def test_signature_is_opt_in_and_inserts_at_form_signature_locations(self):
+    def test_saved_signature_is_automatic_with_an_explicit_opt_out(self):
         firm = {"agent_name": "Sample Agent", "agent_inpa": "9999", "signing_agent_signature": self.signature()}
         spec = Document()
         spec.add_heading("Claims")
@@ -288,13 +346,15 @@ class SignatureTests(unittest.TestCase):
         spec.save(buf)
         encoded_specification = base64.b64encode(buf.getvalue()).decode()
         with patch("api._forms._resolve_firm", return_value=firm):
-            for form, count in (("1", 1), ("2", 1), ("3", 2), ("5", 1)):
+            for form, count in (("1", 1), ("2", 1), ("3", 2), ("5", 1), ("18", 1)):
                 with self.subTest(form=form):
                     data = {"specification": encoded_specification} if form == "2" else {}
                     signed = Document(BytesIO(fill_form(form, {**data, "include_signature": True})))
-                    unsigned = Document(BytesIO(fill_form(form, data)))
+                    automatic = Document(BytesIO(fill_form(form, data)))
+                    unsigned = Document(BytesIO(fill_form(form, {**data, "include_signature": False})))
                     self.assertEqual(len(unsigned.inline_shapes), 0)
                     self.assertEqual(len(signed.inline_shapes), count)
+                    self.assertEqual(len(automatic.inline_shapes), count)
                     if form == "2":
                         bare = Document(BytesIO(fill_form("2", {})))
                         self.assertEqual(bare.tables[0]._tbl.xpath("./w:tblGrid/w:gridCol/@w:w"),
@@ -351,6 +411,78 @@ class SignatureTests(unittest.TestCase):
 
 
 class BenchmarkFormatTests(unittest.TestCase):
+    def test_titles_and_form1_agent_names_are_stored_in_uppercase(self):
+        title = "Method and apparatus for wireless communication"
+        firm = dict(agent_name="Sample Agent", agents=[dict(name="Another Agent", inpa="9999")])
+        with patch("api._forms._resolve_firm", return_value=firm):
+            for form in ("1", "2", "18"):
+                text = document_text(form, dict(title_of_invention=title))
+                self.assertIn(title.upper(), text)
+                self.assertNotIn(title, text)
+            text = document_text("1", {})
+            for name in ("SAMPLE AGENT", "ANOTHER AGENT"):
+                self.assertIn(name, text)
+            # This change does not alter the agent's case in the other forms.
+            self.assertIn("Sample Agent", document_text("3", {}))
+
+    def test_form5_wrapped_address_aligns_with_its_list_label(self):
+        from docx.text.paragraph import Paragraph
+        doc = Document(BytesIO(fill_form("5", dict(inventors=[dict(
+            name="Example", nationality="CN", address="Long street, District, City, China")]))))
+        paragraphs = [Paragraph(p, doc) for p in doc.element.xpath(".//w:p")]
+        address = next(p for p in paragraphs if "Long street" in p.text)
+        nationality = next(p for p in paragraphs if "b. Nationality" in p.text)
+        self.assertEqual(address.paragraph_format.left_indent, nationality.paragraph_format.left_indent)
+        self.assertAlmostEqual(address.paragraph_format.left_indent.cm, 1.25, places=2)
+        self.assertAlmostEqual(address.paragraph_format.first_line_indent.cm, -1.25, places=2)
+
+    def test_optional_signature_does_not_require_a_saved_image(self):
+        with patch("api._forms._resolve_firm", return_value={}):
+            for form in ("1", "2", "3", "5", "18"):
+                for option in ({}, dict(include_signature=True), dict(include_signature=False)):
+                    self.assertFalse(Document(BytesIO(fill_form(form, option))).inline_shapes)
+
+    def test_form2_section_boundaries_stay_after_claims_signature(self):
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+        # Covers a section break on the last claim, an empty carrier, and
+        # breaks on either side of the old misplaced abstract title.
+        for carrier in ("claim", "before_title", "title", "after_title"):
+            with self.subTest(carrier=carrier):
+                src = Document()
+                for text in ("DESCRIPTION", "Body text.", "CLAIMS", "1. A sensor.",
+                             "", "Sensor", "", "ABSTRACT", "Abstract content."):
+                    src.add_paragraph(text)
+                index = dict(claim=3, before_title=4, title=5, after_title=6)[carrier]
+                section = OxmlElement("w:sectPr")
+                kind = OxmlElement("w:type")
+                kind.set(qn("w:val"), "nextPage")
+                section.append(kind)
+                src.paragraphs[index]._p.get_or_add_pPr().append(section)
+                src.paragraphs[5].paragraph_format.page_break_before = True
+                buf = BytesIO()
+                src.save(buf)
+                firm = dict(agent_name="Sample Agent", agent_inpa="9999",
+                            signing_agent_signature=SignatureTests.signature())
+                data = dict(title_of_invention="Sensor", specification=base64.b64encode(buf.getvalue()).decode())
+                with patch("api._forms._resolve_firm", return_value=firm):
+                    doc = Document(BytesIO(fill_form("2", data)))
+                paragraphs = doc.paragraphs
+                texts = [p.text for p in paragraphs]
+                claim = texts.index("1. A sensor.")
+                signer = paragraphs[claim + 1]
+                self.assertIn("Regd. Patent Agent", signer.text)
+                self.assertTrue(signer._p.xpath(".//w:drawing"))
+                self.assertFalse(paragraphs[claim]._p.xpath("./w:pPr/w:sectPr"))
+                self.assertFalse(signer._p.xpath("./w:pPr/w:sectPr | .//w:br[@w:type='page']"))
+                abstract = texts.index("ABSTRACT")
+                self.assertGreater(abstract, claim + 1)
+                self.assertEqual(texts[abstract:], ["ABSTRACT", "", "SENSOR", "", "Abstract content."])
+                self.assertIn("SENSOR\n\nAbstract content.", "\n".join(texts))
+                self.assertNotIn("SENSOR\n\n\nAbstract content.", "\n".join(texts))
+                self.assertFalse(paragraphs[abstract + 2].paragraph_format.page_break_before)
+                self.assertFalse(paragraphs[abstract + 2]._p.xpath("./w:pPr/w:sectPr"))
+
     def test_priority_declaration_and_categories(self):
         details = dict(country="SE", application_number="1234-5", filing_date="2024-07-11",
                        applicant_name="Original applicant", title="Earlier title", ipc="B01")
@@ -400,6 +532,10 @@ class BenchmarkFormatTests(unittest.TestCase):
             self.assertIn(value, text)
         for value in ("WYOMING", "1325", "February 2024", "{person"):
             self.assertNotIn(value, text)
+        for p in doc.element.xpath(".//w:p"):
+            if "".join(p.xpath(".//w:t/text()")).startswith(("(a) Name:", "(b) Nationality:", "(c) Address:")):
+                self.assertFalse(p.xpath("./w:pPr/w:framePr"))
+                self.assertEqual(p.xpath("./w:pPr/w:ind/@w:right"), ["240"])
 
     def test_form18_bold_fields_and_independent_dates(self):
         from docx.text.run import Run
@@ -464,7 +600,7 @@ class BenchmarkFormatTests(unittest.TestCase):
         for text in ("FOR EXAMPLE AB", "Test Agent", "Regd. Patent Agent [IN/PA-9999]", "Dated: 28th October, 2026"):
             self.assertIn(text,signature.text)
         self.assertNotIn("ORIGINAL SOURCE TITLE",signature.text)
-        self.assertEqual(texts[texts.index("ABSTRACT"):],["ABSTRACT","","ORIGINAL SOURCE TITLE","","","Abstract content."])
+        self.assertEqual(texts[texts.index("ABSTRACT"):],["ABSTRACT","","ORIGINAL SOURCE TITLE","","Abstract content."])
         claims=doc.paragraphs[texts.index("We Claim:")]
         self.assertTrue(claims.runs[0].bold)
         self.assertFalse(claims.runs[0].underline)
@@ -490,14 +626,13 @@ class BenchmarkFormatTests(unittest.TestCase):
         data = dict(title_of_invention="Sensor", include_signature=True)
         firm = dict(agent_name="Test", agent_inpa="9999", signing_agent_signature=SignatureTests.signature())
         with patch("api._forms._resolve_firm", return_value=firm):
-            with self.assertRaisesRegex(ValueError, "specification"):
-                fill_form("2", data)
+            self.assertFalse(Document(BytesIO(fill_form("2", data))).inline_shapes)
             data["specification"] = base64.b64encode(buf.getvalue()).decode()
             doc = Document(BytesIO(fill_form("2", data)))
         self.assertEqual(len(doc.inline_shapes), 1)
         texts = [p.text for p in doc.paragraphs]
         self.assertIn("No number.", texts)
-        self.assertEqual(texts[-6:], ["ABSTRACT", "", "Sensor", "", "", "A pH sensor."])
+        self.assertEqual(texts[-5:], ["ABSTRACT", "", "SENSOR", "", "A pH sensor."])
         self.assertEqual(texts[texts.index("1. A sensor.") + 1], "")
         signer = doc.paragraphs[texts.index("2. The sensor of claim 1.") + 1]
         self.assertIn("Regd. Patent Agent [IN/PA-9999]", signer.text)
@@ -523,7 +658,7 @@ class BenchmarkFormatTests(unittest.TestCase):
             self.assertTrue(preamble[2].text.startswith("The following specification"))
             self.assertEqual(rows[0].cells[0].paragraphs[0].text, "FORM 2")
             if attached:
-                self.assertEqual([p.text for p in doc.paragraphs[-6:]], ["ABSTRACT", "", "Sensor", "", "", "A pH sensor."])
+                self.assertEqual([p.text for p in doc.paragraphs[-5:]], ["ABSTRACT", "", "SENSOR", "", "A pH sensor."])
                 for p in doc.paragraphs:
                     self.assertEqual(p.paragraph_format.space_before, 0)
                     self.assertEqual(p.paragraph_format.space_after, 0)

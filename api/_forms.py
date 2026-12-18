@@ -912,12 +912,18 @@ def _corresponding_app_rows(data: dict) -> list:
     publication = [v.strip() for v in (_format_application_date(data.get("publication_date")),
                                       data.get("international_publication_no") or "")
                    if v.strip() not in ("", "-", "–", "—")]
-    if pct_no or publication:
+    status = data.get("pct_publication_status") or ("published" if publication else "unknown")
+    if status not in ("published", "unpublished", "unknown"):
+        raise ValueError("Select Published, Not published, or Not confirmed for the PCT publication status.")
+    if status == "unpublished" and publication:
+        raise ValueError("Not published conflicts with the PCT publication details. Check the status or clear the incorrect publication details.")
+    if pct_no or publication or status != "unknown":
         rows.append({
             "fa_country": "PCT",
             "fa_app_date": _format_application_date(data.get("international_filing_date")) or "-",
             "fa_app_no": pct_no or "-",
-            "fa_status": "Application Published" if publication else "Application Filed",
+            "fa_status": {"published": "Application Published", "unpublished": "Application Filed",
+                          "unknown": "Publication status not confirmed"}[status],
             "fa_pub": " / ".join(publication) or "-",
             "fa_grant": "-",
         })
@@ -1110,7 +1116,7 @@ def _fill_form5_xml(document, data: dict, firm: dict):
             para = Paragraph(element, document)
             fmt = para.paragraph_format
             fmt.keep_with_next = index < 2
-            indent = 3.25 if index == 2 else 1.25
+            indent = 1.25
             fmt.left_indent = Cm(indent)
             fmt.first_line_indent = Cm(-indent)
             fmt.tab_stops.add_tab_stop(Cm(1.25))
@@ -1176,7 +1182,7 @@ def _clone_agent_groups(document, agents):
     for gi, ag in enumerate(agents):
         vals = {
             "ag_inpa": str(ag.get("inpa", "")),
-            "ag_name": str(ag.get("name", "")),
+            "ag_name": str(ag.get("name", "")).upper(),
             "ag_mobile": str(ag.get("mobile", "")),
         }
         for src in group:
@@ -1291,7 +1297,7 @@ def _fill_form1_xml(document, data: dict, firm: dict):
 
     # Scalars (title, §9 PCT, page counts, firm/agent service details, date).
     mapping = {
-        "title_of_invention": data.get("title_of_invention", ""),
+        "title_of_invention": (data.get("title_of_invention") or "").upper(),
         "international_application_no": data.get("international_application_no", ""),
         "international_filing_date": _format_application_date(data.get("international_filing_date")),
         "description_pages": data.get("description_pages", ""),
@@ -1305,7 +1311,7 @@ def _fill_form1_xml(document, data: dict, firm: dict):
         "firm_phone": data.get("firm_phone") or firm.get("firm_phone", ""),
         "firm_fax": data.get("firm_fax") or firm.get("firm_fax", ""),
         "firm_email": data.get("firm_email") or firm.get("firm_email", ""),
-        "agent_name": data.get("agent_name") or firm.get("agent_name", ""),
+        "agent_name": (data.get("agent_name") or firm.get("agent_name", "")).upper(),
         "agent_inpa": data.get("agent_inpa") or firm.get("agent_inpa", ""),
         "agent_mobile": data.get("agent_mobile") or firm.get("agent_mobile", ""),
     }
@@ -1392,19 +1398,18 @@ def fill_form(form_id: str, data: dict, user_email: str = "") -> bytes:
     document = Document(os.path.join(TEMPLATES_DIR, FORMS[form_id]))
     firm = _resolve_firm(user_email)
     signature = ""
-    if data.get("include_signature") is True:
-        if form_id == "2" and not data.get("specification"):
-            raise ValueError("Attach the specification to include a signature after the Form 2 claims.")
+    if data.get("include_signature", True) and (form_id != "2" or data.get("specification")):
         signature = firm.get("signing_agent_signature", "")
-        if not signature:
+        if not signature and data.get("signing_agent_signature"):
             raise ValueError("Upload a signing agent signature in your firm profile before including it.")
-        if data.get("agent_name") or data.get("agent_inpa"):
+        if signature and (data.get("agent_name") or data.get("agent_inpa")):
             raise ValueError("Use the firm's configured signing agent when including a saved signature.")
     _apply_signature(document, form_id, signature)
 
     # --- XML-level (style-preserving) paths -------------------------------
     if form_id == "18":
         mapping = _scalar_replacements(data, firm)
+        mapping["title_of_invention"] = (mapping["title_of_invention"] or "").upper()
         mapping.update(_form_dates(data))
         mapping["firm_fax"] = mapping["form18_fax"] or mapping["firm_fax"]
         mobiles = (mapping["agent_mobile"], mapping["firm_mobile"])
@@ -1422,7 +1427,16 @@ def fill_form(form_id: str, data: dict, user_email: str = "") -> bytes:
                     _style_value(p, token, document, bold=True)
         name = next(p for p in document.element.iter(_W_P) if "{person_name}" in _para_text(p))
         _style_value(name, "{person_name}", document, bold=False)
-        _clone_paragraph_block([name, name.getnext(), name.getnext().getnext()], [
+        people_block = [name, name.getnext(), name.getnext().getnext()]
+        # Floating frames copied from the sample prevent long addresses from
+        # wrapping inside their table cell, and repeat at the same coordinates.
+        for paragraph in people_block:
+            for frame in paragraph.xpath("./w:pPr/w:framePr"):
+                frame.getparent().remove(frame)
+            # The sample's nested table is slightly wider than its parent.
+            # Keep text inside the visible cell border without shifting its left edge.
+            Paragraph(paragraph, document).paragraph_format.right_indent = Pt(12)
+        _clone_paragraph_block(people_block, [
             dict(person_name=a.get("name", ""), person_country=a.get("nationality", ""),
                  person_address=normalize_address(a.get("address"))) for a in data["applicants"] or [{}]
         ])

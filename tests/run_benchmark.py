@@ -94,6 +94,11 @@ console.log(JSON.stringify(d));"""
             texts = [p.text.strip() for p in doc.paragraphs]
             assert 'We Claim:' in texts and 'ABSTRACT' in texts
             assert texts[texts.index('ABSTRACT')+1:texts.index('ABSTRACT')+3] == ["", title.upper()]
+            title_index = texts.index('ABSTRACT') + 2
+            assert texts[title_index+1] == '' and texts[title_index+2].strip()
+            claims_end = next(i for i,p in enumerate(doc.paragraphs) if 'Regd. Patent Agent' in p.text)
+            assert not doc.paragraphs[claims_end-1]._p.xpath('./w:pPr/w:sectPr')
+            assert texts[claims_end+1:texts.index('ABSTRACT')].count(title.upper()) == 0
             for p in doc.paragraphs:
                 assert p.paragraph_format.space_before == 0 and p.paragraph_format.space_after == 0
                 for run in p.runs:

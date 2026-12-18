@@ -122,6 +122,17 @@ def _source_title(doc, cover_title):
     return " ".join(cover_title.upper().split()).rstrip(":")
 
 
+def _abstract_title_breaks(title, abstract):
+    """Keep source section boundaries before ABSTRACT, never on its title."""
+    for section in title._p.xpath("./w:pPr/w:sectPr"):
+        boundary = OxmlElement("w:p")
+        boundary.get_or_add_pPr().append(section)
+        abstract._p.addprevious(boundary)
+    title.paragraph_format.page_break_before = False
+    for page_break in title._p.xpath(".//w:br[@w:type='page']"):
+        page_break.getparent().remove(page_break)
+
+
 def _prepare_sections(doc, title):
     """Leave source description and claim numbers intact. Separate only top-level claims."""
     # Some specifications begin their abstract section with the title above the label.
@@ -131,12 +142,13 @@ def _prepare_sections(doc, title):
             continue
         prior = p._p.getprevious()
         while prior is not None and prior.tag == qn("w:p") and not _label(Paragraph(prior, doc)):
-            if prior.xpath("./w:pPr/w:sectPr | .//w:drawing | .//w:br"):
+            if prior.xpath(".//w:drawing | .//w:pict | .//w:fldChar | .//w:bookmarkStart"):
                 break
             prior = prior.getprevious()
         if prior is not None and prior.tag == qn("w:p"):
             candidate = Paragraph(prior, doc)
             if title and _label(candidate) == title:
+                _abstract_title_breaks(candidate, p)
                 p._p.addnext(prior)
                 # Empty spacer paragraphs left behind after moving the title
                 # would occupy a page between a section break and the label.
@@ -168,14 +180,13 @@ def _prepare_sections(doc, title):
             following = _trim_abstract_gap(p._p, doc)
             if title:
                 if following is not None and following.tag == qn("w:p") and _label(Paragraph(following, doc)) == title:
+                    _abstract_title_breaks(Paragraph(following, doc), p)
                     # One blank line between ABSTRACT and its existing title.
                     p._p.addnext(OxmlElement("w:p"))
                     _trim_abstract_gap(following, doc)
-                    # Two empty paragraphs after the existing abstract title.
-                    for _ in range(2):
-                        spacer = OxmlElement("w:p")
-                        following.addnext(spacer)
-                        following = spacer
+                    # The title's paragraph ending plus one blank paragraph
+                    # give exactly two newline characters before the body.
+                    following.addnext(OxmlElement("w:p"))
         elif label in _DESCRIPTION or label == "DRAWINGS":
             claims = abstract = False
         elif claims:
@@ -220,6 +231,10 @@ def _format_body(doc, title):
             if label in _ABSTRACT | _CLAIMS | _DESCRIPTION | {"DRAWINGS"}:
                 in_abstract = label in _ABSTRACT
             is_title = label == title or para.style.name.lower() == "title"
+            if is_title:
+                # Store capitals in the text itself as well as Word's caps property.
+                for node in el.xpath(".//w:t"):
+                    node.text = (node.text or "").upper()
             heading = (is_title or label in _ABSTRACT | _CLAIMS | _DESCRIPTION | {"DRAWINGS"}
                        or para.style.name.lower().startswith("heading"))
             if heading:
@@ -332,6 +347,12 @@ def _sign_claims(doc, firm):
             return
         raise ValueError("Add a Claims or We Claim heading and at least one claim to place the signature in Form 2.")
     reg = re.sub(r"^INPA-", "IN/PA-", firm.get("agent_inpa", ""), flags=re.I)
+    # A source section can end on the final claim paragraph. Its properties
+    # must remain after the signing block, so the signature stays with claims.
+    for section in last_claim._p.xpath("./w:pPr/w:sectPr"):
+        boundary = OxmlElement("w:p")
+        boundary.get_or_add_pPr().append(section)
+        last_claim._p.addnext(boundary)
     last_claim.paragraph_format.keep_with_next = True
     paragraph = doc.add_paragraph()
     last_claim._p.addnext(paragraph._p)
